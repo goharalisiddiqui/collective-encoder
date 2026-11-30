@@ -41,8 +41,8 @@ class BondGraphEncoderDecoder(CENetBase):
         lrate: Learning rate for AdamW.
         weight_decay: Weight decay for AdamW.
         normIn: Enable input normalization.
-        scheduler: Enable ``ReduceLROnPlateau`` scheduler.
-        scheduler_args: Overrides for the scheduler defaults.
+        lr_scheduler: Name of the PyTorch learning rate scheduler (e.g. ``ReduceLROnPlateau``).
+        lr_scheduler_args: Keyword arguments for the learning rate scheduler.
         loss_fn: Reconstruction loss (default: MSE).
         loss_weights: Per-output loss weights (length 4).
         loss_latent_weight: Weight for the latent regularization loss.
@@ -141,21 +141,6 @@ class BondGraphEncoderDecoder(CENetBase):
         self.log_msg(f"  out_labels: {self.out_labels}")
         self.ce_log_dict("encoder_args", self.encoder_args, 2)
         self.ce_log_dict("decoder_args", self.decoder_args, 2)
-
-    # ------------------------------------------------------------------
-    # Optimizer and scheduler hooks
-    # ------------------------------------------------------------------
-
-    def _get_scheduler_args(self) -> dict:
-        defaults: dict = {
-            "mode": "min",
-            "factor": 0.7,
-            "patience": 10,
-            "min_lr": 1e-9,
-            "cooldown": 10,
-        }
-        defaults.update(self.scheduler_args or {})
-        return defaults
 
     # ------------------------------------------------------------------
     # Normalization size validation hook

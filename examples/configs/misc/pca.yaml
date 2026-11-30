@@ -4,7 +4,7 @@ lrate: 0.001
 weight_decay: 0.0
 nogpu: False
 early_stopping: False
-scheduler: False
+lr_scheduler: null
 
 outpath: ./ala2/train_runs
 outfolder: PCA

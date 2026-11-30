@@ -206,3 +206,72 @@ def test_bge_on_bondgraph(bondgraph_datamodule, metargs):
     out, z, meta = model(batch)
     assert z.shape == (4, 2)
     assert isinstance(out, dict)
+
+
+@pytest.mark.unit
+def test_cenetbase_lr_scheduler_configuration(distances_datamodule, metargs):
+    base_args = sAE.extract_args_from_datamodule(
+        distances_datamodule,
+        {"network": [8, 2], "lrate": 1e-3},
+    )
+
+    # 1. Default (disabled) returns Optimizer directly
+    model_no_sched = sAE(args=base_args.copy(), **metargs)
+    opt_only = model_no_sched.configure_optimizers()
+    assert isinstance(opt_only, torch.optim.Optimizer)
+
+    # 2. ReduceLROnPlateau with custom frequency and metric
+    args_plateau = {
+        **base_args,
+        "lr_scheduler": "ReduceLROnPlateau",
+        "lr_scheduler_args": {
+            "mode": "min",
+            "factor": 0.5,
+            "patience": 5,
+            "frequency": 2,
+            "metric": "train_loss",
+        },
+    }
+    model_plateau = sAE(args=args_plateau, **metargs)
+    cfg_plateau = model_plateau.configure_optimizers()
+    assert isinstance(cfg_plateau, dict)
+    assert isinstance(
+        cfg_plateau["lr_scheduler"]["scheduler"],
+        torch.optim.lr_scheduler.ReduceLROnPlateau,
+    )
+    assert cfg_plateau["lr_scheduler"]["scheduler"].factor == 0.5
+    assert cfg_plateau["lr_scheduler"]["scheduler"].patience == 5
+    assert cfg_plateau["lr_scheduler"]["frequency"] == 2
+    assert cfg_plateau["lr_scheduler"]["monitor"] == "train_loss"
+
+    # 3. StepLR with default frequency=1 and monitor="val_loss"
+    args_step = {
+        **base_args,
+        "lr_scheduler": "StepLR",
+        "lr_scheduler_args": {"step_size": 10, "gamma": 0.25},
+    }
+    model_step = sAE(args=args_step, **metargs)
+    cfg_step = model_step.configure_optimizers()
+    assert isinstance(
+        cfg_step["lr_scheduler"]["scheduler"],
+        torch.optim.lr_scheduler.StepLR,
+    )
+    assert cfg_step["lr_scheduler"]["scheduler"].step_size == 10
+    assert cfg_step["lr_scheduler"]["frequency"] == 1
+    assert cfg_step["lr_scheduler"]["monitor"] == "val_loss"
+
+    # 4. Unknown scheduler raises ValueError
+    model_unknown = sAE(
+        args={**base_args, "lr_scheduler": "NonExistentPyTorchScheduler"},
+        **metargs,
+    )
+    with pytest.raises(ValueError, match="not found in torch.optim.lr_scheduler"):
+        model_unknown.configure_optimizers()
+
+    # 5. Missing required scheduler argument (e.g. StepLR without step_size) raises ValueError
+    model_bad_args = sAE(
+        args={**base_args, "lr_scheduler": "StepLR", "lr_scheduler_args": {}},
+        **metargs,
+    )
+    with pytest.raises(ValueError, match="Failed to initialize learning rate scheduler"):
+        model_bad_args.configure_optimizers()

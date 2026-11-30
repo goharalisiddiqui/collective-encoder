@@ -287,8 +287,8 @@ def load_model(config, metargs, dm):
         'lrate': config.get('lrate', 1e-3),
         'weight_decay': config.get('weight_decay', 0.0),
         'normIn': config.get('normIn', False),
-        'scheduler': config.get('scheduler', False),
-        'scheduler_args': config.get('scheduler_args', {}),
+        'lr_scheduler': config.get('lr_scheduler', None),
+        'lr_scheduler_args': config.get('lr_scheduler_args', {}),
     }
     nn_args.update(config.get('network_args', config.get('model_args', {})))
     load_path = config.get('load_network', config.get('load_model', None))

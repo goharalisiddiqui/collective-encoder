@@ -22,7 +22,6 @@ class CENetBase(CEModelBase, pl.LightningModule, ABC):
 
     Subclasses may override:
         - ``_build_optimizer()``
-        - ``_get_scheduler_args()``
         - ``_validate_norm_sizes(Mean, Range)``
         - ``print_hparams()``
     """
@@ -31,8 +30,8 @@ class CENetBase(CEModelBase, pl.LightningModule, ABC):
     _OPTIONAL_ARGS.update({
         "lrate": 1e-3,
         "weight_decay": 0.0,
-        "scheduler": False,
-        "scheduler_args": None,
+        "lr_scheduler": None,
+        "lr_scheduler_args": None,
     })
 
     def __init__(self, args: Dict[str, Any] = None, **kwargs) -> None:
@@ -63,30 +62,79 @@ class CENetBase(CEModelBase, pl.LightningModule, ABC):
             weight_decay=self.weight_decay,
         )
 
-    def _get_scheduler_args(self) -> dict:
-        defaults: dict = {
-            "mode": "min",
-            "factor": 0.8,
-            "patience": 3,
-            "min_lr": 1e-10,
-            "cooldown": 10,
-        }
-        defaults.update(self.scheduler_args or {})
-        return defaults
+    def _has_lr_scheduler(self) -> bool:
+        """
+        Check whether a learning rate scheduler is configured.
+
+        Returns
+        -------
+        bool
+            ``True`` when ``self.lr_scheduler`` specifies an active scheduler name.
+        """
+        if self.lr_scheduler is None or self.lr_scheduler is False:
+            return False
+        if isinstance(self.lr_scheduler, str) and self.lr_scheduler.strip().lower() in (
+            "",
+            "none",
+            "null",
+            "false",
+        ):
+            return False
+        return True
 
     def configure_optimizers(self):
+        """
+        Configure the PyTorch optimizer and optional learning rate scheduler.
+
+        Searches ``torch.optim.lr_scheduler`` for the scheduler class named by
+        ``self.lr_scheduler``. Extracts optional ``frequency`` (default ``1``)
+        and ``metric`` (default ``"val_loss"``) from ``self.lr_scheduler_args``
+        for PyTorch Lightning's scheduler configuration dictionary and forwards
+        all remaining keyword arguments to the scheduler constructor.
+
+        Returns
+        -------
+        torch.optim.Optimizer or dict
+            The optimizer alone when ``lr_scheduler`` is disabled, or a PyTorch
+            Lightning optimizer/lr_scheduler configuration dictionary.
+
+        Raises
+        ------
+        ValueError
+            If the scheduler class is not found in ``torch.optim.lr_scheduler``
+            or if scheduler initialization fails.
+        """
         optimizer = self._build_optimizer()
-        if not self.scheduler:
+        if not self._has_lr_scheduler():
             return optimizer
-        scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
-            optimizer, **self._get_scheduler_args()
-        )
+
+        if not isinstance(self.lr_scheduler, str) or not hasattr(
+            torch.optim.lr_scheduler, self.lr_scheduler
+        ):
+            self.raise_error(
+                f"Learning rate scheduler '{self.lr_scheduler}' not found in "
+                f"torch.optim.lr_scheduler."
+            )
+        scheduler_cls = getattr(torch.optim.lr_scheduler, self.lr_scheduler)
+
+        sched_kwargs = dict(self.lr_scheduler_args or {})
+        frequency = sched_kwargs.pop("frequency", 1)
+        metric = sched_kwargs.pop("metric", "val_loss")
+
+        try:
+            scheduler = scheduler_cls(optimizer, **sched_kwargs)
+        except Exception as e:
+            self.raise_error(
+                f"Failed to initialize learning rate scheduler "
+                f"'{self.lr_scheduler}' with args {sched_kwargs}: {e}"
+            )
+
         return {
             "optimizer": optimizer,
             "lr_scheduler": {
                 "scheduler": scheduler,
-                "monitor": "val_loss",
-                "frequency": 1,
+                "monitor": metric,
+                "frequency": frequency,
             },
         }
 
@@ -104,9 +152,9 @@ class CENetBase(CEModelBase, pl.LightningModule, ABC):
         self.log_msg(f"  norm_in            = {self.normIn}")
         self.log_msg(f"  export_latent      = {self.export_latent}")
         self.log_msg(f"  output_directory   = {self.output_directory}")
-        if self.scheduler:
-            extra = self.scheduler_args or {}
-            self.log_msg(f"  LR scheduler       = Enabled {extra}")
+        if self._has_lr_scheduler():
+            extra = self.lr_scheduler_args or {}
+            self.log_msg(f"  LR scheduler       = {self.lr_scheduler} {extra}")
         else:
             self.log_msg("  LR scheduler       = Disabled")
         self.log_msg("[Hyperparameters]")
