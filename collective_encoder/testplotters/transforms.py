@@ -1,6 +1,35 @@
 import logging
-
 import numpy as np
+_log = logging.getLogger(__name__)
+
+def transform_normalize(args, vals):
+    """
+    Normalizes a given array to the range [0, 1].
+
+    Parameters
+    ----------
+    args : list of str
+        List containing the label key for the array to normalize.
+    vals : dict of str to numpy.ndarray
+        Dictionary of available data.
+
+    Returns
+    -------
+    numpy.ndarray or None
+        The normalized array.
+    """
+    if len(args) != 1:
+        logging.exception(f"normalize transformation requires exactly 1 argument: label. Found: {args}.")
+        return None
+    if args[0] not in vals:
+        logging.exception(f"Label '{args[0]}' not found in collected data for normalization. Available labels: {list(vals.keys())}.")
+        return None
+    arr = vals[args[0]]
+    if not isinstance(arr, np.ndarray):
+        logging.exception(f"Label '{args[0]}' must be a numpy array for normalization. Found type: {type(arr)}.")
+        return None
+    normalized_arr = (arr - np.min(arr)) / (np.max(arr) - np.min(arr))
+    return normalized_arr
 
 def transform_lv2std(args, vals):
     """
@@ -31,6 +60,12 @@ def transform_lv2std(args, vals):
     std = np.sqrt(np.exp(logvar))
     return std
 
+_TRANSFORMS_REGISTRY: dict = {
+    "lv2std": ("Transforms log-variance values to standard deviation.", transform_lv2std),
+    "normalize": ("Normalizes values to the range [0, 1].", transform_normalize)
+}
+
+
 def add_transformed(tvals, vals):
     """
     Applies registered transformations to dynamically generate new plotting variables.
@@ -47,16 +82,21 @@ def add_transformed(tvals, vals):
     dict
         The updated dictionary containing the new transformed variables.
     """
+    
     if tvals is None:
         return vals
     for name, transform in tvals.items():
         func = transform.split(':')[0]
         args = transform.split(':')[1:]
-        if func == 'lv2std':
-            if name in vals:
-                logging.warning(f"Transformed value '{name}' already exists in collected data. Overwriting with new transformation.")
-                continue
-            vals[name] = transform_lv2std(args, vals)
+        
+        if name in vals:
+            logging.warning(f"Transformed value '{name}' already exists in collected data. Overwriting with new transformation.")
+            continue
+        if func in _TRANSFORMS_REGISTRY:
+            vals[name] = _TRANSFORMS_REGISTRY[func][1](args, vals)
         else:
-            logging.exception(f"Unknown transformation function '{func}' for transformed value '{name}'. Skipping transformation.")
+            transform_descriptions = [f"{name}: {description}" for name, (description,_) in _TRANSFORMS_REGISTRY.items()]
+            _log.exception(f"Unknown transformation function '{func}' for transformed value '{name}'. "
+                              f"Available transformations: \n {'\n'.join(transform_descriptions)} \n"
+                              f"Skipping transformation.")
     return vals
