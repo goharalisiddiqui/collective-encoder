@@ -110,14 +110,19 @@ class HeterogeneousCoordinatesDataModule(CoordinatesDataModule):
         self._initialize_datareaders()
 
         seq_len = getattr(self, "sequence_length", 1) or 1
-        total_datapoints = sum(
-            self._get_dr_max_frames(i) // seq_len
-            for i in range(len(self.datareaders))
+        dr_frame_budgets = [
+            self._get_dr_max_frames(i) for i in range(len(self.datareaders))
+        ]
+        total_datapoints = sum(f // seq_len for f in dr_frame_budgets)
+        self.log_debug(
+            f"Heterogeneous frame budgets per datareader: {dr_frame_budgets}, "
+            f"sequence_length={seq_len}, total_datapoints={total_datapoints}"
         )
         if self.max_datapoints is None:
             self.max_datapoints = total_datapoints
         else:
             self.max_datapoints = min(self.max_datapoints, total_datapoints)
+        self.log_debug(f"Resolved max_datapoints={self.max_datapoints}")
 
         if self.test_size > 0 and self.test_full_dataset:
             self.raise_error("test_size and test_full_dataset are mutually exclusive")
@@ -127,6 +132,12 @@ class HeterogeneousCoordinatesDataModule(CoordinatesDataModule):
             + self.validation_size
             + self.predict_size
             + (0 if self.test_full_dataset else self.test_size)
+        )
+        self.log_debug(
+            f"Requested total split size req_size={req_size} "
+            f"(train={self.train_size}, val={self.validation_size}, "
+            f"test={self.test_size}, predict={self.predict_size}, "
+            f"test_full_dataset={self.test_full_dataset})"
         )
         if self.max_datapoints < req_size:
             self.raise_error(
@@ -226,6 +237,13 @@ class HeterogeneousCoordinatesDataModule(CoordinatesDataModule):
                 f"Initialized datareader {idx} ({dr_name}, species_id={dr_sid}): "
                 f"{dr_inst.get_total_frames()} frames, labeler={lbl_type}"
             )
+            self.log_debug(
+                f"Datareader {idx} ({dr_name}, species_id={dr_sid}) details: "
+                f"max_datapoints_cap={dr_max_dp}, labeler_args={lbl_args}, "
+                f"n_atoms={len(dr_inst.get_atomic_numbers())}, "
+                f"n_bonds={len(dr_inst.get_bonds())}, "
+                f"elements={dr_inst.get_element_symbols()}"
+            )
 
         # Keep first datareader as self.datareader for CoordinatesDataModule backward compatibility
         if self.datareaders:
@@ -270,12 +288,20 @@ class HeterogeneousCoordinatesDataModule(CoordinatesDataModule):
             diff = total_count - sum(counts)
             for i in range(abs(diff)):
                 counts[i % k] += 1 if diff > 0 else -1
+            self.log_debug(
+                f"Allocated {total_count} samples using 'proportional' strategy "
+                f"(weights={weights}) -> {counts}"
+            )
             return counts
 
         # Default: balanced allocation
         base = total_count // k
         remainder = total_count % k
-        return [base + (1 if i < remainder else 0) for i in range(k)]
+        counts = [base + (1 if i < remainder else 0) for i in range(k)]
+        self.log_debug(
+            f"Allocated {total_count} samples using 'balanced' strategy -> {counts}"
+        )
+        return counts
 
     def _calculate_indices(self) -> None:
         """
@@ -292,6 +318,10 @@ class HeterogeneousCoordinatesDataModule(CoordinatesDataModule):
             else self._allocate_counts(self.test_size)
         )
         predict_counts = self._allocate_counts(self.predict_size)
+        self.log_debug(
+            f"Per-species split allocations (species={self.species_names}): "
+            f"train={train_counts}, val={val_counts}, test={test_counts}, predict={predict_counts}"
+        )
 
         for i in range(len(self.datareaders)):
             n_frames = self._get_dr_max_frames(i)
@@ -328,8 +358,18 @@ class HeterogeneousCoordinatesDataModule(CoordinatesDataModule):
                     else 0
                 )
                 selected = candidate_starts[start : start + req_i]
+                self.log_debug(
+                    f"Species {i} ({self.species_names[i]}, id={self.species_ids[i]}): "
+                    f"sequential sampling from start={start} (req_i={req_i}, "
+                    f"candidates={len(candidate_starts)}, n_frames={n_frames})"
+                )
             else:
                 selected = random.sample(candidate_starts, req_i)
+                self.log_debug(
+                    f"Species {i} ({self.species_names[i]}, id={self.species_ids[i]}): "
+                    f"random sampling req_i={req_i} from {len(candidate_starts)} candidates "
+                    f"(n_frames={n_frames})"
+                )
 
             idx_train = np.array(selected[:c_train], dtype=int)
             idx_val = np.array(selected[c_train : c_train + c_val], dtype=int)
@@ -344,6 +384,23 @@ class HeterogeneousCoordinatesDataModule(CoordinatesDataModule):
                     c_train + c_val + (0 if self.test_full_dataset else c_test) : req_i
                 ],
                 dtype=int,
+            )
+
+            self.log_debug(
+                f"Species {i} ({self.species_names[i]}) selected train indices "
+                f"({len(idx_train)}): {idx_train.tolist()}"
+            )
+            self.log_debug(
+                f"Species {i} ({self.species_names[i]}) selected val indices "
+                f"({len(idx_val)}): {idx_val.tolist()}"
+            )
+            self.log_debug(
+                f"Species {i} ({self.species_names[i]}) selected test indices "
+                f"({len(idx_test)}): {idx_test.tolist()}"
+            )
+            self.log_debug(
+                f"Species {i} ({self.species_names[i]}) selected predict indices "
+                f"({len(idx_pred)}): {idx_pred.tolist()}"
             )
 
             self.split_indices_per_dr.append({
@@ -486,9 +543,18 @@ class HeterogeneousCoordinatesDataModule(CoordinatesDataModule):
 
         if not self.sequential and len(combined_structs) > 0:
             perm = np.random.permutation(len(combined_structs))
+            self.log_debug(
+                f"Split {split_idx}: shuffled {len(combined_structs)} combined samples "
+                f"with permutation indices: {perm.tolist()}"
+            )
             perm_t = torch.as_tensor(perm, dtype=torch.long)
             combined_structs = [combined_structs[p] for p in perm]
             combined_lbls = {k: v[perm_t] for k, v in combined_lbls.items()}
+        else:
+            self.log_debug(
+                f"Split {split_idx}: combined {len(combined_structs)} samples sequentially "
+                f"with label shapes: { {k: tuple(v.shape) for k, v in combined_lbls.items()} }"
+            )
 
         return combined_structs, combined_lbls
 
@@ -536,6 +602,10 @@ class HeterogeneousCoordinatesDataModule(CoordinatesDataModule):
 
             trajs_per_dr.append(trajs_i)
             raw_labels_per_dr.append(labels_i)
+            self.log_debug(
+                f"Finished reading species {i} ({sname}, id={sid}): "
+                f"split frame counts={[len(s) for s in trajs_i]}"
+            )
 
         # Build unified label list across all species
         all_label_names: List[str] = []
@@ -571,6 +641,7 @@ class HeterogeneousCoordinatesDataModule(CoordinatesDataModule):
                             t = torch.as_tensor(split_lbls[k])
                             width = int(t.shape[1]) if t.ndim >= 2 else 1
                             key_max_dims[k] = max(key_max_dims[k], width)
+        self.log_debug(f"Maximum label feature dimensions across species: {key_max_dims}")
 
         # Align labels per datareader
         aligned_labels_per_dr: List[List[Dict[str, torch.Tensor]]] = []

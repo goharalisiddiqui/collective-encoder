@@ -257,15 +257,28 @@ class TrajectoryReaderBase(BaseDataReader, ABC):
             labeler_args=labeler_args,
         )
         self.label_list = labeler.get_label_names()
+        self.log_debug(
+            f"Initialized labeler '{labeler_type}' with args={labeler_args} -> "
+            f"label_names={self.label_list}"
+        )
 
         self.log_msg(f"Reading trajectories...")
         
         # Apply processors to prepare sequences
         prepared_indices = []
-        for seq in indices:
+        for s_idx, seq in enumerate(indices):
+            raw_list = [int(x) for x in seq]
+            self.log_debug(
+                f"Split/sequence {s_idx}: raw requested indices ({len(raw_list)}): {raw_list}"
+            )
             processed_seq = seq
             for processor in self.processors:
                 processed_seq = processor.prepare_seq(processed_seq)
+            proc_list = [int(x) for x in processed_seq]
+            if len(self.processors) > 0:
+                self.log_debug(
+                    f"Split/sequence {s_idx}: processor-expanded indices ({len(proc_list)}): {proc_list}"
+                )
             prepared_indices.append(processed_seq)
 
         trajs, labels, all_failed = (), (), ()
@@ -277,17 +290,30 @@ class TrajectoryReaderBase(BaseDataReader, ABC):
                                dynamic_ncols=True)):
 
             if len(index_list) == 0:
+                self.log_debug(f"Split/sequence {seq_idx} is empty; skipping read.")
                 traj, label, failed = [], [], []
             elif not self.parallel or len(index_list) < 8:  # Threshold for parallel processing
                 # Sequential read
                 args = (0, self.u, self.selection, self.atns, 
                         self.at_elements, index_list, labeler)
-                self.log_debug(f"Reading sequence {seq_idx} sequentially with {len(index_list)} frames.")
+                self.log_debug(
+                    f"Reading sequence {seq_idx} sequentially ({len(index_list)} frames): "
+                    f"{[int(x) for x in index_list]}"
+                )
                 traj, label, failed = _read_and_label(args)
             else:
                 # Parallel read
                 n_workers = min(16, os.cpu_count() or 1, max(1, len(index_list)))
                 chunks = [index_list[i::n_workers] for i in range(n_workers)]
+                self.log_debug(
+                    f"Reading sequence {seq_idx} in parallel across {n_workers} workers "
+                    f"({len(index_list)} total frames): {[int(x) for x in index_list]}"
+                )
+                for w_i, w_chunk in enumerate(chunks):
+                    self.log_debug(
+                        f"Sequence {seq_idx} worker {w_i + 1} indices ({len(w_chunk)}): "
+                        f"{[int(x) for x in w_chunk]}"
+                    )
 
                 args = [
                     (i+1, self.u.copy(), self.selection, self.atns, 
@@ -323,6 +349,16 @@ class TrajectoryReaderBase(BaseDataReader, ABC):
 
             if isinstance(label, list) and (len(label) == 0 or isinstance(label[0], dict)):
                 label = collate_frame_label_dicts(label, self.label_list)
+
+            if isinstance(label, dict):
+                self.log_debug(
+                    f"Sequence {seq_idx}: read {len(traj)} structures, failed={failed}, "
+                    f"collated label shapes={ {k: tuple(v.shape) for k, v in label.items()} }"
+                )
+            else:
+                self.log_debug(
+                    f"Sequence {seq_idx}: read {len(traj)} structures, failed={failed}"
+                )
 
             trajs      += (traj,)
             labels     += (label,)
@@ -397,6 +433,10 @@ class TrajectoryReaderBase(BaseDataReader, ABC):
         if mol.n_atoms == 0:
             raise ValueError(f"Selection {self.selection} does not match any atoms in the trajectory")
         self.mol = mol
+        self.log_debug(
+            f"Atom selection '{self.selection}' matched {mol.n_atoms}/{self.u.atoms.n_atoms} atoms; "
+            f"0-based indices={mol.atoms.indices.tolist()}"
+        )
 
     def _add_default_transforms(self, universe, mol):
         """

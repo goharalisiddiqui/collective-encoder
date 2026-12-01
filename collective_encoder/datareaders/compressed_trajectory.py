@@ -83,12 +83,14 @@ class CompressedTrajectoryReader(TrajectoryReaderBase):
             if not traj_files:
                 self.raise_error(f"No files found for pattern {self.coord_glob}")
             self.log_msg(f"Found {len(traj_files)} files")
+            self.log_debug(f"Matched trajectory files for glob '{self.coord_glob}': {traj_files}")
             u = mda.Universe(self.topology_file, *traj_files,
                              topology_format=self.topology_format)
         elif self.trajectory_files:
             self.log_msg("Loading trajectory from multiple files: ")
             files = '\n\t - '.join(self.trajectory_files)
             self.log_msg(f"- {files}")
+            self.log_debug(f"Trajectory files list: {self.trajectory_files}")
             for xf in self.trajectory_files:
                 if not os.path.exists(xf):
                     self.raise_error(f"File {xf} not found")
@@ -102,5 +104,13 @@ class CompressedTrajectoryReader(TrajectoryReaderBase):
                              topology_format=self.topology_format)
 
         self.u = u
+        self.log_debug(
+            f"Initialized MDAnalysis Universe (topology_format={self.topology_format}): "
+            f"total_atoms={self.u.atoms.n_atoms}, total_frames={len(self.u.trajectory)}"
+        )
         self.select_atoms()
         self._extract_topology_info()
+        self.log_debug(
+            f"CompressedTrajectoryReader ready: selected_atoms={len(self.atns)}, "
+            f"atom_ids={self.atm_ids}, bonds={self.bonds}"
+        )

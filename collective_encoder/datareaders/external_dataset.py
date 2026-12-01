@@ -100,6 +100,7 @@ class ExternalDatasetReaderBase(TrajectoryReaderBase, ABC):
                              var_name="data_dir", 
                              use_existing=True, 
                              base_type="absolute")
+        self.log_debug(f"Resolved external dataset cache directory: {self.data_dir}")
             
 
     def _download_file(self, url: str, destination: str):
@@ -189,6 +190,10 @@ class ExternalDatasetReaderBase(TrajectoryReaderBase, ABC):
                 raw_data = {k: data[k] for k in data.files}
             except Exception as e:
                 self.raise_error(f"Failed to load .npz file {filepath}: {e}")
+            self.log_debug(
+                f"Loaded .npz for '{mol_name}' ({filepath}) with keys and shapes: "
+                f"{ {k: getattr(v, 'shape', None) for k, v in raw_data.items()} }"
+            )
 
             u = self._construct_universe_from_raw(raw_data, mol_name=mol_name)
             self.raw_data_list.append(raw_data)
@@ -286,6 +291,11 @@ class ExternalDatasetReaderBase(TrajectoryReaderBase, ABC):
             m["atns"] = self.atns
             m["atm_ids"] = self.atm_ids
             m["bonds"] = self.bonds
+            self.log_debug(
+                f"Topology for '{m['name']}': n_atoms={len(self.atns)}, "
+                f"elements={self.at_elements}, atns={self.atns}, "
+                f"atom_ids={self.atm_ids}, bonds={self.bonds}"
+            )
 
         self.u = self.universes[0]
         self.mol = self.molecules_data[0]["mol"]
@@ -377,20 +387,29 @@ class ExternalDatasetReaderBase(TrajectoryReaderBase, ABC):
         self.log_msg("Reading trajectories...")
         seq_span = self._get_processor_sequence_span()
         n_molecules = len(self.molecules_data)
+        self.log_debug(
+            f"ExternalDatasetReaderBase.read_trajectory: labeler='{labeler_type_resolved}', "
+            f"labeler_args={labeler_args}, label_list={self.label_list}, "
+            f"seq_span={seq_span}, n_molecules={n_molecules}"
+        )
 
         trajs, labels = (), ()
         for seq_idx, raw_seq in enumerate(
             tqdm(
                 indices,
                 position=0,
-                disable=not getattr(self, "verbose", True),
+                disable=not self.verbose,
                 leave=True,
                 desc="Processing sequences",
                 dynamic_ncols=True,
             )
         ):
-            raw_seq_list = list(raw_seq)
+            raw_seq_list = [int(x) for x in raw_seq]
+            self.log_debug(
+                f"Sequence {seq_idx}: requested raw indices ({len(raw_seq_list)}): {raw_seq_list}"
+            )
             if len(raw_seq_list) == 0:
+                self.log_debug(f"Sequence {seq_idx} is empty; skipping read.")
                 trajs += ([],)
                 labels += (collate_frame_label_dicts([], self.label_list),)
                 continue
@@ -399,6 +418,7 @@ class ExternalDatasetReaderBase(TrajectoryReaderBase, ABC):
             split_label: List[Any] = []
             split_failed: List[int] = []
             expected_indices_flat: List[int] = []
+            resolved_samples_log: List[Tuple[str, int, List[int]]] = []
 
             for raw_idx in raw_seq_list:
                 mol_idx = 0 if n_molecules == 1 else random.randrange(n_molecules)
@@ -410,6 +430,9 @@ class ExternalDatasetReaderBase(TrajectoryReaderBase, ABC):
                 for processor in self.processors:
                     expanded_local = processor.prepare_seq(expanded_local)
                 expected_indices_flat.extend(expanded_local)
+                resolved_samples_log.append(
+                    (mol_info["name"], int(raw_idx), [int(x) for x in expanded_local])
+                )
 
                 worker_args = (
                     0,
@@ -430,6 +453,15 @@ class ExternalDatasetReaderBase(TrajectoryReaderBase, ABC):
                 split_label.extend(sample_label)
                 split_failed.extend(sample_failed)
 
+            self.log_debug(
+                f"Sequence {seq_idx}: resolved per-sample (molecule, raw_idx, read_frames): "
+                f"{resolved_samples_log}"
+            )
+            self.log_debug(
+                f"Sequence {seq_idx}: flattened read frame indices ({len(expected_indices_flat)}): "
+                f"{[int(x) for x in expected_indices_flat]}"
+            )
+
             self._validate_traj_length(
                 indices=expected_indices_flat,
                 read_indices=split_traj,
@@ -446,6 +478,18 @@ class ExternalDatasetReaderBase(TrajectoryReaderBase, ABC):
                 len(split_label) == 0 or isinstance(split_label[0], dict)
             ):
                 split_label = collate_frame_label_dicts(split_label, self.label_list)
+
+            if isinstance(split_label, dict):
+                self.log_debug(
+                    f"Sequence {seq_idx}: finished reading {len(split_traj)} structures, "
+                    f"failed={split_failed}, collated label shapes="
+                    f"{ {k: tuple(v.shape) for k, v in split_label.items()} }"
+                )
+            else:
+                self.log_debug(
+                    f"Sequence {seq_idx}: finished reading {len(split_traj)} structures, "
+                    f"failed={split_failed}"
+                )
 
             trajs += (split_traj,)
             labels += (split_label,)
