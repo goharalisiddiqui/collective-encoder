@@ -207,6 +207,19 @@ def test_bge_on_bondgraph(bondgraph_datamodule, metargs):
     assert z.shape == (4, 2)
     assert isinstance(out, dict)
 
+    # Verify template_khop is preserved on self.decoder_args (not popped during __init__)
+    assert model.decoder_args.get("template_khop") == 2
+
+    # Verify backward compatibility when reloading legacy checkpoints without 'template_khop'
+    legacy_args = {
+        **args,
+        "decoder_args": {k: v for k, v in args["decoder_args"].items() if k != "template_khop"},
+    }
+    reloaded_args = BondGraphEncoderDecoder.extract_args_from_datamodule(
+        bondgraph_datamodule, legacy_args
+    )
+    assert reloaded_args["decoder_args"]["template_data"].k_hop == 2
+
 
 @pytest.mark.unit
 def test_cenetbase_lr_scheduler_configuration(distances_datamodule, metargs):

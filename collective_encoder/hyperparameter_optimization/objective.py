@@ -26,6 +26,22 @@ get_slurm_job_state = get_job_state
 
 
 def _make_paths_absolute(config: Dict[str, Any]) -> None:
+    """
+    Resolve relative filesystem paths in known configuration entries in place.
+
+    Converts non-empty relative path strings stored under ``load_datamodule``,
+    ``load_model``, ``load_network``, and ``dataset_path`` to absolute paths
+    using :func:`os.path.abspath`.
+
+    Parameters
+    ----------
+    config : dict of str to Any
+        Trial or study configuration dictionary modified in place.
+
+    Returns
+    -------
+    None
+    """
     path_keys = ["load_datamodule", "load_model", "load_network", "dataset_path"]
     for k in path_keys:
         if k in config and isinstance(config[k], str) and config[k]:
@@ -229,6 +245,42 @@ class OptunaObjective:
         trials_subfolder: str = "trials",
         trial_output_to_file: bool = True,
     ):
+        """
+        Initialize the Optuna objective with training template, search space, and backend settings.
+
+        Parameters
+        ----------
+        base_config : dict of str to Any
+            Base training configuration template to be overridden per trial.
+        search_space : SearchSpace
+            Search space instance used to sample trial hyperparameters.
+        study_run_dir : str
+            Root directory where study outputs and trial subdirectories are stored.
+        study_name : str, optional
+            Name of the Optuna study used in job naming. Default is ``"optuna_study"``.
+        executor : str, optional
+            Execution backend, either ``"local"`` or ``"slurm"``. Default is ``"local"``.
+        slurm_header_file : str, optional
+            Path to the Slurm ``#SBATCH`` header template file used when
+            ``executor="slurm"``. Default is ``None``.
+        slurm_poll_interval : int, optional
+            Interval in seconds between Slurm job status checks (clamped to a
+            minimum of 2 seconds). Default is ``10``.
+        metrics : str or list of str, optional
+            Target metric name or list of metric names to extract and optimize.
+            Default is ``"val_loss"``.
+        pruning_monitor : str, optional
+            Metric name monitored for Optuna intermediate pruning, or ``"none"``
+            to disable pruning. Default is ``"val_loss"``.
+        debug : bool, optional
+            Whether to run trials in debug mode. Default is ``False``.
+        trials_subfolder : str, optional
+            Subdirectory name under ``study_run_dir`` containing individual trial
+            runs. Default is ``"trials"``.
+        trial_output_to_file : bool, optional
+            Whether individual trials redirect stdout/stderr to files.
+            Default is ``True``.
+        """
         self.base_config = base_config
         self.search_space = search_space
         self.study_run_dir = os.path.abspath(study_run_dir)

@@ -15,6 +15,45 @@ from collective_encoder.utils import check_dict_contains_keys
 
 
 class BondGraphEncoderDecoder(CENetBase):
+    """PyTorch Lightning module for bond-graph autoencoder (BGE).
+
+    Encodes molecular graphs to a latent space and decodes back to
+    bond/angle/torsion geometry.
+
+    Parameters
+    ----------
+    encoder_args : dict
+        Keyword arguments for :class:`BondGraphEncoder`.
+    decoder_args : dict
+        Keyword arguments for :class:`BondGraphDecoder`. Must include
+        ``template_khop``.
+    datamodule : BaseDataModule, optional
+        Optional data module used to initialize the decoder at construction
+        time. When ``None``, the decoder is initialized lazily on the first
+        call to :meth:`decode`.
+    lrate : float, optional
+        Learning rate for the optimizer.
+    weight_decay : float, optional
+        Weight decay for the optimizer.
+    normIn : bool, optional
+        Enable input normalization.
+    lr_scheduler : str, optional
+        Name of the PyTorch learning rate scheduler (e.g.
+        ``ReduceLROnPlateau``).
+    lr_scheduler_args : dict, optional
+        Keyword arguments for the learning rate scheduler.
+    loss_fn : torch.nn.Module, optional
+        Reconstruction loss (default: MSE).
+    loss_weights : list of float, optional
+        Per-output loss weights (length 4).
+    loss_latent_weight : float, optional
+        Weight for the latent regularization loss.
+    out_labels : list of str, optional
+        Names for the four output channels.
+    outname : str, optional
+        Output stem for saved files.
+    """
+
     _IDENTIFIER = "BGE"
     _COMPATIBLE_DATASETS = ["GRAPH"]
     _REQUIRED_ARGS = ['encoder_args', 'decoder_args']
@@ -26,34 +65,14 @@ class BondGraphEncoderDecoder(CENetBase):
         'loss_latent_weight': 0.0,
     })
 
-    """PyTorch Lightning module for bond-graph autoencoder (BGE).
-
-    Encodes molecular graphs to a latent space and decodes back to
-    bond/angle/torsion geometry.
-
-    Args:
-        encoder_args: Keyword arguments for :class:`BondGraphEncoder`.
-        decoder_args: Keyword arguments for :class:`BondGraphDecoder`.
-            Must include ``template_khop``.
-        datamodule: Optional data module used to initialize the decoder at
-            construction time. When ``None`` the decoder is initialized lazily
-            on the first call to :meth:`decode`.
-        lrate: Learning rate for AdamW.
-        weight_decay: Weight decay for AdamW.
-        normIn: Enable input normalization.
-        lr_scheduler: Name of the PyTorch learning rate scheduler (e.g. ``ReduceLROnPlateau``).
-        lr_scheduler_args: Keyword arguments for the learning rate scheduler.
-        loss_fn: Reconstruction loss (default: MSE).
-        loss_weights: Per-output loss weights (length 4).
-        loss_latent_weight: Weight for the latent regularization loss.
-        out_labels: Names for the four output channels.
-        outname: Output stem for saved files.
-    """
     @staticmethod
     def extract_args_from_datamodule(datamodule, args) -> dict:
-        try:
-            khops = args['decoder_args']['template_khop']
-        except KeyError:
+        decoder_cfg = args.get('decoder_args', {})
+        khops = decoder_cfg.get('template_khop', None)
+        if khops is None:
+            tmpl_data = decoder_cfg.get('template_data', None)
+            khops = getattr(tmpl_data, 'k_hop', None)
+        if khops is None:
             raise ValueError("Missing 'template_khop' in decoder_args")
         datasetobject = datamodule.get_any_dataset()
         encoder_args = {
@@ -101,7 +120,7 @@ class BondGraphEncoderDecoder(CENetBase):
         assert len(self.loss_weights) == 4, "loss_weights must be a list of 4 floats"
         check_dict_contains_keys(self.encoder_args, required_keys=['latent_dim'])
         
-        self.template_khop = self.decoder_args.pop('template_khop', None)
+        self.template_khop = self.decoder_args.get('template_khop', None)
         self.latent_dim = self.encoder_args['latent_dim']
 
         self._init_encoder()
@@ -158,6 +177,18 @@ class BondGraphEncoderDecoder(CENetBase):
     # ------------------------------------------------------------------
     
     def _init_encoder(self) -> None:
+        """
+        Validate ``self.encoder_args`` and instantiate ``self.encoder_net``.
+
+        Ensures the required keys ``node_feat``, ``edge_feat``, and
+        ``latent_dim`` are present in ``self.encoder_args`` before constructing
+        a :class:`BondGraphEncoder`.
+
+        Raises
+        ------
+        KeyError
+            If any required key is missing from ``self.encoder_args``.
+        """
         check_dict_contains_keys(self.encoder_args, 
                                     required_keys=['node_feat', 
                                                    'edge_feat', 
@@ -165,10 +196,31 @@ class BondGraphEncoderDecoder(CENetBase):
         self.encoder_net = BondGraphEncoder(**self.encoder_args)
 
     def _init_decoder(self, datamodule=None) -> None:
+        """
+        Validate ``self.decoder_args`` and instantiate ``self.decoder_net``.
+
+        Ensures the required keys ``template_data`` and ``label_indices`` are
+        present in ``self.decoder_args`` before constructing a
+        :class:`BondGraphDecoder` with ``self.latent_dim``.
+
+        Parameters
+        ----------
+        datamodule : BaseDataModule, optional
+            Unused optional datamodule argument retained for interface
+            compatibility, by default ``None``.
+
+        Raises
+        ------
+        KeyError
+            If any required key is missing from ``self.decoder_args``.
+        """
         check_dict_contains_keys(self.decoder_args, 
                                     required_keys=['template_data', 
                                                    'label_indices'])
-        self.decoder_net = BondGraphDecoder(**self.decoder_args,
+        decoder_kwargs = {
+            k: v for k, v in self.decoder_args.items() if k != 'template_khop'
+        }
+        self.decoder_net = BondGraphDecoder(**decoder_kwargs,
                                             latent_dim=self.latent_dim)
 
     # ------------------------------------------------------------------

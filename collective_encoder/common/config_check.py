@@ -8,10 +8,33 @@ REQUIRED_TOP_LEVEL = [
 
 
 class _DuplicateKeyLoader(yaml.SafeLoader):
+    """
+    Custom YAML ``SafeLoader`` subclass configured to reject duplicate mapping keys.
+    """
     pass
 
 
 def _construct_mapping(loader, node):
+    """
+    Construct a Python dictionary from a YAML mapping node while rejecting duplicate keys.
+
+    Parameters
+    ----------
+    loader : yaml.SafeLoader
+        Active YAML loader instance.
+    node : yaml.MappingNode
+        YAML mapping node to construct.
+
+    Returns
+    -------
+    dict
+        Constructed mapping with unique keys.
+
+    Raises
+    ------
+    ValueError
+        If duplicate keys are detected in the mapping node.
+    """
     loader.flatten_mapping(node)
     pairs = loader.construct_pairs(node)
     keys = [k for k, _ in pairs]
@@ -29,8 +52,24 @@ _DuplicateKeyLoader.add_constructor(
 
 def validate_duplicate_keys(config_path: str) -> bool:
     """
-    Check for duplicate keys in the YAML config file.
-    Raises ValueError if duplicates are found, otherwise returns True.
+    Check for duplicate keys in a YAML configuration file.
+
+    Parameters
+    ----------
+    config_path : str
+        Path to the YAML configuration file to validate.
+
+    Returns
+    -------
+    bool
+        ``True`` if no duplicate keys are found.
+
+    Raises
+    ------
+    ValueError
+        If duplicate keys are found in the YAML file.
+    RuntimeError
+        If an error occurs while reading or parsing the file.
     """
     try:
         with open(config_path, 'r') as f:
@@ -44,8 +83,25 @@ def validate_duplicate_keys(config_path: str) -> bool:
 
 def validate_required_fields(config: Dict[str, Any], fields: List[str] = REQUIRED_TOP_LEVEL) -> Union[List[str], bool]:
     """
-    Validate that all required fields are present in the config dictionary.
-    Raises ValueError if any required field is missing, otherwise returns True.
+    Validate that all required fields are present in a configuration dictionary.
+
+    Parameters
+    ----------
+    config : dict of str to Any
+        Configuration dictionary to validate.
+    fields : list of str, optional
+        List of required key names. Defaults to ``REQUIRED_TOP_LEVEL``.
+
+    Returns
+    -------
+    bool or list of str
+        ``True`` if all required fields are present (or if ``fields`` is empty),
+        otherwise a list of missing field names.
+
+    Raises
+    ------
+    ValueError
+        If ``fields`` is non-empty and ``config`` is ``None`` or empty.
     """
     if len(fields) == 0:
         return True

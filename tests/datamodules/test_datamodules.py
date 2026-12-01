@@ -419,3 +419,116 @@ def test_coordinates_datamodule_sequential_indices_with_predict_size(trajectory_
     )
     assert len(dmod.test_indices) == 4
     assert set(dmod.test_indices).isdisjoint(set(dmod.predict_indices))
+
+
+@pytest.mark.integration
+def test_prepare_dmod_analyse_preprepared_datamodule(trajectory_files, tmp_path):
+    import yaml
+    from collective_encoder.prepare_dmod import prepare_dmod
+
+    pdb_path, xtc_path = trajectory_files
+    dmod_outpath = str(tmp_path / "dmods")
+    prep_cfg_path = str(tmp_path / "00_prepare.yaml")
+    prep_cfg = {
+        "debug": False,
+        "outpath": dmod_outpath,
+        "outfolder": "ver",
+        "nexp": 1,
+        "overwrite": True,
+        "output_to_file": False,
+        "verbose": "INFO",
+        "datamodule_type": "COORDINATES",
+        "datamodule_args": {
+            "datareader_type": "COMPRESSED_TRAJECTORY",
+            "datareader_args": {
+                "topology_file": pdb_path,
+                "trajectory_file": xtc_path,
+                "topology_format": "PDB",
+                "parallel": False,
+            },
+            "dataset_type": "BONDGRAPH",
+            "dataset_args": {
+                "precompute_graphs": True,
+                "parallel": False,
+            },
+            "labeler_type": "TOPOLOGY",
+            "train_size": 8,
+            "batch_size": 4,
+            "validation_size": 4,
+            "val_batch_size": 4,
+            "test_size": 4,
+            "test_batch_size": 4,
+            "sequential": True,
+            "num_workers": 0,
+        },
+    }
+    with open(prep_cfg_path, "w") as f:
+        yaml.safe_dump(prep_cfg, f)
+
+    prepare_dmod(config_path=prep_cfg_path)
+    saved_dmod_dir = os.path.join(dmod_outpath, "ver_1")
+    assert os.path.isfile(os.path.join(saved_dmod_dir, "datamodule.pth"))
+    assert not os.path.exists(os.path.join(saved_dmod_dir, "data_analyser_graph"))
+
+    # Now analyse the already-prepared datamodule into a separate analysis directory
+    analysis_outpath = os.path.join(saved_dmod_dir, "analysis")
+    analyse_cfg_path = str(tmp_path / "01_analyse.yaml")
+    analyse_cfg = {
+        "debug": False,
+        "outpath": analysis_outpath,
+        "outfolder": "ver",
+        "nexp": 1,
+        "overwrite": True,
+        "output_to_file": False,
+        "verbose": "INFO",
+        "load_datamodule": saved_dmod_dir,
+        "data_analysers": [
+            {
+                "analyser_type": "GRAPH",
+                "analyser_args": {
+                    "parallel": False,
+                    "labels_selection": {
+                        "bonds": "y_bonds",
+                        "angles": "y_angles",
+                        "dihedrals_cos": "y_cos_torsions",
+                        "dihedrals_sin": "y_sin_torsions",
+                    },
+                    "plots_hist_cb": [
+                        {
+                            "name": "hist_bond_lengths",
+                            "x": "bonds",
+                            "bins": 20,
+                        },
+                        {
+                            "name": "hist_bond_angles",
+                            "x": "angles",
+                            "bins": 20,
+                        },
+                        {
+                            "name": "hist_dihedrals",
+                            "x": "dihedrals",
+                            "angles": True,
+                            "bins": 20,
+                        },
+                    ],
+                },
+            }
+        ],
+    }
+    with open(analyse_cfg_path, "w") as f:
+        yaml.safe_dump(analyse_cfg, f)
+
+    prepare_dmod(config_path=analyse_cfg_path)
+
+    analysis_run_dir = os.path.join(analysis_outpath, "ver_1")
+    analyser_out = os.path.join(analysis_run_dir, "data_analyser_graph")
+
+    # Plots must be written into the NEW analysis run_dir, NOT the original datamodule dir
+    assert not os.path.exists(os.path.join(saved_dmod_dir, "data_analyser_graph"))
+    assert os.path.isfile(os.path.join(analyser_out, "hist_bond_lengths_train.png"))
+    assert os.path.isfile(os.path.join(analyser_out, "hist_bond_angles_val.png"))
+    assert os.path.isfile(os.path.join(analyser_out, "hist_dihedrals_test.png"))
+    # datamodule.pth must NOT be duplicated in the analysis run_dir
+    assert not os.path.exists(os.path.join(analysis_run_dir, "datamodule.pth"))
+    assert os.path.isfile(os.path.join(analysis_run_dir, "config.yaml"))
+    assert os.path.isfile(os.path.join(analysis_run_dir, "run_config.yaml"))

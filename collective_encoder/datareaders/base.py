@@ -8,6 +8,23 @@ from collective_encoder.common.registry import get_module
 class BaseDataReader(CEModule, ABC):
     """
     Abstract base class for data readers.
+
+    Provides the common interface for reading raw trajectory or tabular data,
+    initializing trajectory processors and labelers, validating read trajectory
+    lengths, and exposing label metadata.
+
+    Parameters
+    ----------
+    args : dict, optional
+        Dictionary of configuration options. Optional keys include:
+        - ``processors`` (list of dict, optional): List of processor
+          configurations, each specifying ``'type'`` and optional ``'args'``.
+          Defaults to ``[]``.
+        - ``non_readability_tolerance`` (float, optional): Maximum allowed
+          fraction of unreadable frames before raising a ``ValueError``.
+          Defaults to ``0.02``.
+    **kwargs : dict
+        Additional keyword arguments forwarded to :class:`CEModule`.
     """
     _COMPATIBLE_LABELERS = ["CONCAT", "DUMMY"]
 
@@ -17,6 +34,16 @@ class BaseDataReader(CEModule, ABC):
     }
     
     def __init__(self, args: Dict[str, Any] = None, **kwargs):
+        """
+        Initialize the data reader and its configured processors.
+
+        Parameters
+        ----------
+        args : dict, optional
+            Configuration dictionary validated and bound by :class:`CEModule`.
+        **kwargs : dict
+            Additional keyword arguments forwarded to :class:`CEModule`.
+        """
         super().__init__(args=args, **kwargs)
         self._add_processors()
     
@@ -32,6 +59,13 @@ class BaseDataReader(CEModule, ABC):
         return self.processors
     
     def _add_processors(self):
+        """
+        Instantiate all data processors configured in ``self.processors``.
+
+        Resolves each processor class from the ``"dataprocessors"`` registry
+        and replaces ``self.processors`` with the list of initialized processor
+        instances.
+        """
         processors = []
         for config in self.processors:
             processor_cls = get_module("dataprocessors", config['type'])
@@ -52,10 +86,29 @@ class BaseDataReader(CEModule, ABC):
         idx: int = None,
         ):
         
-        """Validate that trajectory has expected number of frames.
+        """
+        Validate that a read trajectory meets the expected frame count threshold.
 
         Logs a WARNING with the exact failed frame indices when frames are dropped,
         so downstream analysis tools can correlate the shortened trajectory.
+
+        Parameters
+        ----------
+        indices : list of int
+            Requested frame indices for the sequence.
+        read_indices : list
+            Successfully read frames or indices.
+        failed_indices : list of int
+            Frame indices that failed to load due to ``OSError``.
+        idx : int, optional
+            Sequence or split index (0: train, 1: val, 2: test, 3: predict),
+            used for log and error messages.
+
+        Raises
+        ------
+        ValueError
+            If the number of successfully read frames is below
+            ``len(indices) * (1 - self.non_readability_tolerance)``.
         """
         split = ['train', 'val', 'test', 'predict'][idx] if idx <= 4 else \
                     f'Sequence {idx}' if idx is not None \
@@ -90,6 +143,11 @@ class BaseDataReader(CEModule, ABC):
             Arguments to pass to the labeler for label computation.
         **kwargs
             Additional keyword arguments for reading the trajectory.
+
+        Raises
+        ------
+        NotImplementedError
+            If not implemented by a subclass.
         """
         raise NotImplementedError("Subclasses must implement read method")
 
@@ -117,6 +175,11 @@ class BaseDataReader(CEModule, ABC):
         -------
         int
             The total number of frames or records available.
+
+        Raises
+        ------
+        NotImplementedError
+            If not implemented by a subclass.
         """
         raise NotImplementedError("Subclasses must implement get_total_frames method")
     
@@ -149,9 +212,20 @@ class BaseDataReader(CEModule, ABC):
         Parameters
         ----------
         labeler_type : str
-            The type of labeler to use for computing labels.
+            The type of labeler to use for computing labels. If ``None``,
+            defaults to ``"DUMMY"``.
         labeler_args : dict
             Arguments to pass to the labeler for label computation.
+
+        Returns
+        -------
+        BaseLabeler
+            Initialized labeler instance.
+
+        Raises
+        ------
+        ValueError
+            If ``labeler_type`` is not in ``self._COMPATIBLE_LABELERS``.
         """
         if labeler_type is None:
             labeler_type = "DUMMY" 
@@ -172,5 +246,15 @@ class BaseDataReader(CEModule, ABC):
             The type of labeler to use for computing labels.
         labeler_args : dict
             Arguments to pass to the labeler for label computation.
+
+        Returns
+        -------
+        BaseLabeler
+            Initialized labeler instance.
+
+        Raises
+        ------
+        NotImplementedError
+            If not implemented by a subclass.
         """
         raise NotImplementedError("Subclasses must implement _initialize_labeler method")

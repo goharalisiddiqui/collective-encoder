@@ -12,27 +12,46 @@ from collective_encoder.datasets.resolver import get_dataset_cls_dl
 class CoordinatesDataModule(BaseDataModule):
     """
     PyTorch Lightning DataModule for molecular dynamics coordinate data.
-    Handles data reading, dataset creation, normalization, and dataloader setup for coordinate-based data.
 
-    Args:
-        datareader_type (str, optional): Type of datareader to use. Default is 'XTC'.
-        dataset_type (str, optional): Type of dataset to use. Default is 'DEFAULT'.
-        train_size (int): Number of training samples.
-        batch_size (int): Batch size for training.
-        datareader_args (Dict[str, Any], optional): Arguments for the datareader. Default is {}.
-        dataset_args (Dict[str, Any], optional): Arguments for the dataset. Default is {}.
-        validation_size (int, optional): Number of validation samples. Default is 0.
-        val_batch_size (int, optional): Batch size for validation. Default is 0.
-        test_size (int, optional): Number of test samples. Default is 0.
-        test_batch_size (int, optional): Batch size for testing. Default is 0.
-        test_full_dataset (bool, optional): Whether to use the full dataset for testing. Default is False.
-        sequential (bool, optional): Whether to split the dataset sequentially or randomly. Default is False.
-        max_datapoints (int, optional): Maximum number of frames to read from the trajectory. Default is None (read all frames).
-        labeler_type (str, optional): Type of labeler to use. Default is None.
-        labeler_args (Dict[str, Any], optional): Arguments for the labeler. Default is {}.
-        norm_type (str, optional): Type of normalization to apply ('standard' or 'minmax'). Default is 'standard'.
-        num_workers (int, optional): Number of workers for data loading. Default is 1.
-        kwargs: Additional keyword arguments to be passed to base classes, dataset and datareader.
+    Handles data reading, dataset creation, normalization, and dataloader setup
+    for coordinate-based data.
+
+    Parameters
+    ----------
+    args : dict of str to Any, optional
+        Configuration dictionary validated by :class:`~collective_encoder.common.module.CEModule`.
+        Recognised keys include:
+
+        - ``datareader_type`` (str): Type of datareader to use (e.g., ``'XTC'``,
+          ``'COMPRESSED_TRAJECTORY'``, ``'MD17'``).
+        - ``dataset_type`` (str): Type of dataset to use (e.g., ``'POSITIONS'``,
+          ``'DISTANCES'``, ``'BONDGRAPH'``, ``'BONDGRAPH_LATENT'``, ``'SOAP'``, ``'SOAP_PS'``).
+        - ``train_size`` (int): Number of training samples.
+        - ``batch_size`` (int): Batch size for training.
+        - ``datareader_args`` (dict of str to Any, optional): Arguments for the datareader.
+          Default is ``{}``.
+        - ``dataset_args`` (dict of str to Any, optional): Arguments for the dataset.
+          Default is ``{}``.
+        - ``validation_size`` (int, optional): Number of validation samples. Default is ``0``.
+        - ``val_batch_size`` (int, optional): Batch size for validation. Default is ``0``.
+        - ``test_size`` (int, optional): Number of test samples. Default is ``0``.
+        - ``test_batch_size`` (int, optional): Batch size for testing. Default is ``0``.
+        - ``test_full_dataset`` (bool, optional): Whether to use the full dataset for testing.
+          Default is ``False``.
+        - ``sequential`` (bool, optional): Whether to split the dataset sequentially or
+          randomly. Default is ``False``.
+        - ``max_datapoints`` (int, optional): Maximum number of frames to read from the
+          trajectory. Default is ``None`` (read all frames).
+        - ``labeler_type`` (str, optional): Type of labeler to use. Default is ``None``.
+        - ``labeler_args`` (dict of str to Any, optional): Arguments for the labeler.
+          Default is ``{}``.
+        - ``norm_type`` (str, optional): Type of normalization to apply (``'standard'`` or
+          ``'minmax'``). Default is ``'standard'``.
+        - ``num_workers`` (int, optional): Number of workers for data loading. Default is ``1``.
+        - ``data_analysers`` (list of dict, optional): Analyser specifications to run after
+          dataset creation. Default is ``None``.
+    **kwargs : Any
+        Additional keyword arguments passed to base classes, dataset, and datareader.
     """
 
     # Compatible datareaders and datasets
@@ -100,6 +119,14 @@ class CoordinatesDataModule(BaseDataModule):
         self._analyze_data()
     
     def _initialize_datareader(self):
+        """
+        Instantiate the configured trajectory datareader and cache topology metadata.
+
+        Resolves ``self.datareader_type`` from the ``"datareaders"`` registry,
+        initializes ``self.datareader`` with ``self.datareader_args`` and
+        ``self.run_args``, and populates ``self.atomic_numbers``,
+        ``self.element_symbols``, and ``self.bonds``.
+        """
         # Initialize the trajectory reader
         datareader_cls = get_module("datareaders", self.datareader_type)
         self.datareader = datareader_cls(args=self.datareader_args,

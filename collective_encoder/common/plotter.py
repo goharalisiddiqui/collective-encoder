@@ -48,6 +48,19 @@ class BasePlotter(CEModule, ABC):
     def __init__(self, 
                  args, 
                  **kwargs):
+        """
+        Initialize the plotter, create its output directory, and inspect the logger.
+
+        Parameters
+        ----------
+        args : dict, optional
+            Configuration dictionary for the plotter (supporting optional keys
+            ``logger``, ``transformed_values``, ``plots_2dscatter_cb``, and
+            ``correlations``).
+        **kwargs : Any
+            Additional runtime metadata keyword arguments forwarded to
+            :class:`~collective_encoder.common.module.CEModule`.
+        """
         super().__init__(args, **kwargs)
         self.output_dir = self.safe_create_dir(
           os.path.join(self.run_dir, 
@@ -76,8 +89,23 @@ class BasePlotter(CEModule, ABC):
     
     def _convert_data(self, data, ensure_1d=True):
         """
-        Converts data to a numpy array. If the data is a torch.Tensor, it is moved to CPU and converted to numpy.
-        If the data is not a torch.Tensor, it is converted to a numpy array using np.asarray. The resulting array is ensured to be at least 1D using np.atleast_1d.
+        Convert array-like data or a PyTorch tensor to a NumPy array.
+
+        If ``data`` is a :class:`torch.Tensor`, it is detached and moved to CPU
+        before conversion. Otherwise, ``np.asarray`` is used.
+
+        Parameters
+        ----------
+        data : numpy.ndarray or torch.Tensor or array_like
+            Input data to convert.
+        ensure_1d : bool, optional
+            If ``True``, ensure the returned array is at least 1-D via
+            ``np.atleast_1d``. Defaults to ``True``.
+
+        Returns
+        -------
+        numpy.ndarray
+            Converted NumPy array.
         """
         if isinstance(data, np.ndarray):
             return np.atleast_1d(data)
@@ -91,6 +119,19 @@ class BasePlotter(CEModule, ABC):
         return np.atleast_1d(data) if ensure_1d else data
     
     def _convert_to_numpy(self, data):
+        """
+        Convert input data to a NumPy array without forcing at least 1-D shape.
+
+        Parameters
+        ----------
+        data : numpy.ndarray or torch.Tensor or array_like
+            Input data to convert.
+
+        Returns
+        -------
+        numpy.ndarray
+            Converted NumPy array.
+        """
         return self._convert_data(data, ensure_1d=False) 
         
     def cos_sin_to_angle(self, labels: Dict[str, np.ndarray]) -> Dict[str, np.ndarray]:
@@ -154,6 +195,13 @@ class BasePlotter(CEModule, ABC):
             The data to validate the selection against.
         dataname : str
             A string identifier (e.g. 'labels', 'latent') for error messages.
+
+        Raises
+        ------
+        ValueError
+            If selection value types are inconsistent, data types or dimensions
+            do not match the selection format, keys are missing, or indices are
+            out of bounds.
         """
         if selection is None:
             return
@@ -218,6 +266,11 @@ class BasePlotter(CEModule, ABC):
         -------
         dict
             A dictionary mapping the selected keys to 1D numpy arrays.
+
+        Raises
+        ------
+        ValueError
+            If the selection is invalid or uses an unsupported selection type.
         """
         if selection is None:
             return {}
@@ -265,6 +318,11 @@ class BasePlotter(CEModule, ABC):
             The array to save.
         name : str
             The base filename for the saved array.
+
+        Raises
+        ------
+        ValueError
+            If ``data`` is not a :class:`numpy.ndarray`.
         """
         if not isinstance(data, np.ndarray):
             self.raise_error("Data must be a numpy array to be saved.")
@@ -378,6 +436,12 @@ class BasePlotter(CEModule, ABC):
         -------
         tuple
             (Figure, List of Axes).
+
+        Raises
+        ------
+        ValueError
+            If ``x`` or any label array is not 1-D, or if a label length does
+            not match ``x``.
         """
         if len(x.shape) != 1:
             self.raise_error("x must be a 1D array")
@@ -436,6 +500,12 @@ class BasePlotter(CEModule, ABC):
         -------
         tuple
             (Figure, List of Axes).
+
+        Raises
+        ------
+        ValueError
+            If ``x``, ``y``, error arrays, or color labels have incompatible
+            shapes or are not 1-D arrays.
         """
         if x.shape != y.shape:
             self.raise_error("x and y must have the same shape")
@@ -488,7 +558,21 @@ class BasePlotter(CEModule, ABC):
                         axes: np.ndarray
                         ) -> None:
         """
-        Hook for additional processing after a 2D scatter plot is generated. Can be overridden in subclasses to add custom behavior.
+        Hook for additional processing after a 2D scatter plot is generated.
+
+        Can be overridden in subclasses to customize figures or compute derived
+        outputs.
+
+        Parameters
+        ----------
+        plot : dict of str to Any
+            Plot specification dictionary from ``plots_2dscatter_cb``.
+        data : tuple of (numpy.ndarray, numpy.ndarray, numpy.ndarray, numpy.ndarray, dict)
+            Tuple ``(x, y, xerr, yerr, color_labels)`` passed to the scatter plot.
+        fig : matplotlib.figure.Figure
+            Generated matplotlib figure.
+        axes : numpy.ndarray or list of matplotlib.axes.Axes
+            Axes associated with the figure.
         """
         pass
 
@@ -501,9 +585,28 @@ class BasePlotter(CEModule, ABC):
         color_data: Dict[str, np.ndarray] = None,
     ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, Dict[str, np.ndarray]]:
         """
-        Flatten multi-dimensional ``(N_samples, D)`` scatter arrays to 1-D pairs,
-        broadcasting per-sample 1-D color arrays across features and filtering
-        out non-finite (``NaN`` / ``inf``) entries.
+        Flatten multi-dimensional ``(N_samples, D)`` scatter arrays to 1-D pairs.
+
+        Broadcasts per-sample 1-D color arrays across features and filters out
+        non-finite (``NaN`` / ``inf``) entries.
+
+        Parameters
+        ----------
+        x_data : numpy.ndarray
+            X-axis coordinate array.
+        y_data : numpy.ndarray
+            Y-axis coordinate array.
+        x_err : numpy.ndarray, optional
+            Optional X-axis error array matching ``x_data``.
+        y_err : numpy.ndarray, optional
+            Optional Y-axis error array matching ``y_data``.
+        color_data : dict of str to numpy.ndarray, optional
+            Optional mapping from color label names to per-sample or per-element arrays.
+
+        Returns
+        -------
+        tuple of (numpy.ndarray, numpy.ndarray, numpy.ndarray or None, numpy.ndarray or None, dict or None)
+            Flattened, finite-filtered ``(x_arr, y_arr, x_err, y_err, color_data)``.
         """
         x_arr = np.asarray(x_data)
         y_arr = np.asarray(y_data)
@@ -561,6 +664,21 @@ class BasePlotter(CEModule, ABC):
         """
         Apply angular axis limits/ticks, title, and optional ``y = x`` diagonal
         ideal reference line to 2-D scatter plot axes.
+
+        Parameters
+        ----------
+        axes : list of matplotlib.axes.Axes
+            Axes to decorate.
+        plot : dict of str to Any
+            Plot configuration dictionary controlling flags such as ``angles``,
+            ``angle_x``, ``angle_y``, ``diagonal``, ``ideal_line``, ``x_eq_y``,
+            and ``title``.
+        x_data : numpy.ndarray
+            1-D X-axis values used to determine diagonal reference line bounds.
+        y_data : numpy.ndarray
+            1-D Y-axis values used to determine diagonal reference line bounds.
+        title_override : str, optional
+            Explicit title taking precedence over ``plot.get("title")``.
         """
         is_angles = bool(plot.get("angles", False))
         is_angle_x = is_angles or bool(plot.get("angle_x", False))
@@ -601,7 +719,22 @@ class BasePlotter(CEModule, ABC):
 
     @staticmethod
     def _resolve_group_label(group_names: Any, g_val: Any) -> str:
-        """Resolve a human-readable group/species name from ``group_names``."""
+        """
+        Resolve a human-readable group or species name from ``group_names``.
+
+        Parameters
+        ----------
+        group_names : dict or list or tuple or None
+            Optional mapping or sequence providing display labels for group IDs.
+        g_val : Any
+            Raw group identifier value from the grouping array.
+
+        Returns
+        -------
+        str
+            Resolved display name for the group, falling back to
+            ``"species_<int>"`` or ``str(g_val)``.
+        """
         try:
             g_int = int(g_val)
         except (ValueError, TypeError):
@@ -803,6 +936,12 @@ class BasePlotter(CEModule, ABC):
         -------
         tuple
             (Figure, Axes, Computed Correlation Matrix).
+
+        Raises
+        ------
+        ValueError
+            If ``x`` or ``y`` is not 2-D, sample counts do not match, or
+            ``correlation_type`` is unsupported.
         """
         if x.ndim != 2 or y.ndim != 2:
             self.raise_error("x and y must be 2D arrays")
@@ -856,6 +995,17 @@ class BasePlotter(CEModule, ABC):
                                  ) -> None:
         """
         Hook for additional processing after a correlation matrix is generated.
+
+        Parameters
+        ----------
+        corr : dict of str to Any
+            Correlation specification dictionary from ``correlations``.
+        corr_matrix : numpy.ndarray
+            Computed cross-correlation matrix.
+        fig : matplotlib.figure.Figure
+            Generated matplotlib figure.
+        axes : matplotlib.axes.Axes or numpy.ndarray
+            Axes associated with the figure.
         """
         pass
     

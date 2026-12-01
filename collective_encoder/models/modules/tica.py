@@ -26,6 +26,29 @@ class TICAModule(nn.Module):
         center: bool = True,
         dtype: torch.dtype = TENSOR_PRECISION
     ) -> None:
+        """
+        Initialize the TICA PyTorch module and register persistent buffers.
+
+        Parameters
+        ----------
+        input_dim : int
+            Number of input features (data dimension ``D``).
+        latent_dim : int
+            Number of time-lagged independent components to extract (latent
+            dimension ``K``).
+        lag : int, optional
+            Lag time ``tau`` in frames used to form time-lagged data pairs, by
+            default ``1``.
+        epsilon : float, optional
+            Minimum singular value floor used during covariance whitening to
+            prevent numerical instability, by default ``1e-6``.
+        center : bool, optional
+            Whether to subtract the empirical feature mean before computing
+            covariance matrices, by default ``True``.
+        dtype : torch.dtype, optional
+            Floating-point precision for internal computations and buffers, by
+            default ``TENSOR_PRECISION``.
+        """
         super().__init__()
 
         self.input_dim = int(input_dim)
@@ -44,10 +67,30 @@ class TICAModule(nn.Module):
         self.register_buffer("cov_0", torch.zeros((self.input_dim, self.input_dim), dtype=self.dtype))
 
     def fit(self, X: torch.Tensor) -> "TICAModule":
-        """Fits TICA parameters on sequential trajectory data X.
+        """
+        Fit TICA parameters on sequential trajectory data ``X``.
 
-        Args:
-            X: 2D Tensor of shape (N, D) representing sequential frames.
+        Computes symmetrized instantaneous and time-lagged covariance matrices,
+        solves the whitened generalized eigenvalue problem, and populates the
+        persistent buffers for projection, reconstruction, eigenvalues, and
+        implied timescales.
+
+        Parameters
+        ----------
+        X : torch.Tensor
+            2D tensor of shape ``(N, D)`` representing sequential trajectory
+            frames.
+
+        Returns
+        -------
+        TICAModule
+            Fitted ``TICAModule`` instance (``self``).
+
+        Raises
+        ------
+        ValueError
+            If the feature dimension ``D`` does not match ``input_dim`` or if
+            the trajectory length ``N`` is not greater than ``lag``.
         """
         if not isinstance(X, torch.Tensor):
             X = torch.tensor(X, dtype=self.dtype)
@@ -133,13 +176,25 @@ class TICAModule(nn.Module):
         return self
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """Projects input data x onto TICA components.
+        """
+        Project input data ``x`` onto the fitted TICA components.
 
-        Args:
-            x: Tensor of shape (..., D).
+        Parameters
+        ----------
+        x : torch.Tensor
+            Input tensor of shape ``(..., D)``.
 
-        Returns:
-            Latent projections of shape (..., K).
+        Returns
+        -------
+        torch.Tensor
+            Latent projections of shape ``(..., K)``.
+
+        Raises
+        ------
+        RuntimeError
+            If the module has not been fitted prior to calling ``forward``.
+        ValueError
+            If the trailing dimension of ``x`` does not match ``input_dim``.
         """
         if not self.is_fitted:
             raise RuntimeError("TICAModule must be fitted before forward pass.")
@@ -152,16 +207,26 @@ class TICAModule(nn.Module):
         return torch.matmul(x_centered, self.components)
 
     def inverse(self, z: torch.Tensor) -> torch.Tensor:
-        """Linear reconstruction from TICA latent projections back to input space.
+        """
+        Linearly reconstruct input data from TICA latent projections.
 
-        Reconstruction matrix A = C(0) W.
-        Reconstruction: hat{x} = z A.T + mean
+        Uses the linear reconstruction matrix ``A = C(0) W`` to compute
+        ``hat{x} = z @ A.T + mean``.
 
-        Args:
-            z: Tensor of shape (..., K).
+        Parameters
+        ----------
+        z : torch.Tensor
+            Latent tensor of shape ``(..., K)``.
 
-        Returns:
-            Reconstructed data of shape (..., D).
+        Returns
+        -------
+        torch.Tensor
+            Reconstructed data tensor of shape ``(..., D)``.
+
+        Raises
+        ------
+        RuntimeError
+            If the module has not been fitted prior to calling ``inverse``.
         """
         if not self.is_fitted:
             raise RuntimeError("TICAModule must be fitted before inverse pass.")

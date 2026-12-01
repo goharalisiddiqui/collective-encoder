@@ -16,10 +16,18 @@ class PCAModule(nn.Module):
     All fitted parameters are registered as persistent buffers to ensure seamless
     checkpoint serialization and loading.
 
-    Args:
-        input_dim: Number of input features (data dimension D).
-        latent_dim: Number of principal components to extract (latent dimension K).
-        center: Whether to subtract empirical feature means before SVD.
+    Parameters
+    ----------
+    input_dim : int
+        Number of input features (data dimension ``D``).
+    latent_dim : int
+        Number of principal components to extract (latent dimension ``K``).
+    center : bool, optional
+        Whether to subtract empirical feature means before SVD, by default
+        ``True``.
+    dtype : torch.dtype, optional
+        Floating-point precision for internal computations and buffers, by
+        default ``TENSOR_PRECISION``.
     """
 
     def __init__(
@@ -30,6 +38,27 @@ class PCAModule(nn.Module):
         dtype: torch.dtype = TENSOR_PRECISION,
         
     ) -> None:
+        """
+        Initialize the PCA PyTorch module and register persistent buffers.
+
+        Parameters
+        ----------
+        input_dim : int
+            Number of input features (data dimension ``D``).
+        latent_dim : int
+            Number of principal components to extract (latent dimension ``K``).
+        center : bool, optional
+            Whether to subtract empirical feature means before SVD, by default
+            ``True``.
+        dtype : torch.dtype, optional
+            Floating-point precision for internal computations and buffers, by
+            default ``TENSOR_PRECISION``.
+
+        Raises
+        ------
+        ValueError
+            If ``latent_dim`` exceeds ``input_dim``.
+        """
         super().__init__()
         self.input_dim = int(input_dim)
         self.latent_dim = int(latent_dim)
@@ -55,10 +84,25 @@ class PCAModule(nn.Module):
         )
 
     def fit(self, X: torch.Tensor) -> "PCAModule":
-        """Fits PCA on the dataset tensor X (N, D) via SVD.
+        """
+        Fit PCA on the dataset tensor ``X`` via exact SVD.
 
-        Args:
-            X: Input data tensor of shape (N, D).
+        Parameters
+        ----------
+        X : torch.Tensor
+            Input data tensor of shape ``(N, D)``.
+
+        Returns
+        -------
+        PCAModule
+            Fitted ``PCAModule`` instance (``self``).
+
+        Raises
+        ------
+        ValueError
+            If ``X`` is not 2D, its feature dimension does not match
+            ``input_dim``, or the number of samples is smaller than
+            ``latent_dim``.
         """
         if X.ndim != 2:
             raise ValueError(f"Expected 2D input tensor (N, D), got shape {X.shape}")
@@ -108,13 +152,23 @@ class PCAModule(nn.Module):
         return self
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """Projects input data x into principal component latent space.
+        """
+        Project input data ``x`` into the principal component latent space.
 
-        Args:
-            x: Input tensor of shape (..., input_dim).
+        Parameters
+        ----------
+        x : torch.Tensor
+            Input tensor of shape ``(..., input_dim)``.
 
-        Returns:
-            Latent projection tensor of shape (..., latent_dim).
+        Returns
+        -------
+        torch.Tensor
+            Latent projection tensor of shape ``(..., latent_dim)``.
+
+        Raises
+        ------
+        RuntimeError
+            If the module has not been fitted prior to calling ``forward``.
         """
         if not self.is_fitted:
             raise RuntimeError(
@@ -126,13 +180,23 @@ class PCAModule(nn.Module):
         return torch.matmul(x_float, self.components)
 
     def inverse(self, z: torch.Tensor) -> torch.Tensor:
-        """Reconstructs data from latent principal component representation.
+        """
+        Reconstruct input data from a latent principal component representation.
 
-        Args:
-            z: Latent tensor of shape (..., latent_dim).
+        Parameters
+        ----------
+        z : torch.Tensor
+            Latent tensor of shape ``(..., latent_dim)``.
 
-        Returns:
-            Reconstructed data tensor of shape (..., input_dim).
+        Returns
+        -------
+        torch.Tensor
+            Reconstructed data tensor of shape ``(..., input_dim)``.
+
+        Raises
+        ------
+        RuntimeError
+            If the module has not been fitted prior to calling ``inverse``.
         """
         if not self.is_fitted:
             raise RuntimeError(

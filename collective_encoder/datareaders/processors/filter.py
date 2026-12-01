@@ -20,6 +20,27 @@ class FilterProcessor(BaseDataProcessor):
         targets: Union[List[Any], np.ndarray, torch.Tensor], 
         mask: Union[np.ndarray, List[bool]]
         ) -> Union[List[Any], np.ndarray, torch.Tensor]:
+        """
+        Filter target items by applying a boolean selection mask.
+
+        Parameters
+        ----------
+        targets : list of Any, numpy.ndarray, or torch.Tensor
+            Sequence of target frames or feature rows to filter.
+        mask : numpy.ndarray or list of bool
+            Boolean mask of the same length as ``targets`` indicating which
+            entries to retain.
+
+        Returns
+        -------
+        list of Any, numpy.ndarray, or torch.Tensor
+            Filtered targets preserving the container type of ``targets``.
+
+        Raises
+        ------
+        ValueError
+            If ``targets`` is not a ``list``, ``numpy.ndarray``, or ``torch.Tensor``.
+        """
 
         if isinstance(targets, (np.ndarray, torch.Tensor)):
             return targets[mask]

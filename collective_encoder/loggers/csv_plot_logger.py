@@ -23,18 +23,32 @@ def plot_metrics_csv(
     include_step_plots: bool = False,
     title_prefix: str = "Training Progress",
 ) -> List[str]:
-    """Reads a PyTorch Lightning metrics.csv file and generates comprehensive metric plots.
+    """
+    Read a PyTorch Lightning ``metrics.csv`` file and generate comprehensive metric plots.
 
-    Args:
-        csv_path: Path to the metrics.csv file.
-        output_dir: Directory where plots will be saved. Defaults to a 'plots' folder next to csv_path.
-        dpi: Resolution of the saved figures.
-        plot_format: File format ('png', 'pdf', 'svg').
-        log_scale: Whether to generate additional log-scale loss plots.
-        include_step_plots: Whether to generate separate plots for raw step-level logs.
-        title_prefix: Prefix for plot titles.
+    Parameters
+    ----------
+    csv_path : str
+        Path to the ``metrics.csv`` file.
+    output_dir : str, optional
+        Directory where plots will be saved. Defaults to a ``plots`` folder
+        next to ``csv_path``.
+    dpi : int, optional
+        Resolution of the saved figures in dots per inch. Default is ``300``.
+    plot_format : str, optional
+        Output image file format (e.g., ``'png'``, ``'pdf'``, ``'svg'``).
+        Default is ``'png'``.
+    log_scale : bool, optional
+        Whether to generate additional log-scale loss plots. Default is ``True``.
+    include_step_plots : bool, optional
+        Whether to generate separate plots for raw step-level logs.
+        Default is ``False``.
+    title_prefix : str, optional
+        Prefix prepended to plot titles. Default is ``"Training Progress"``.
 
-    Returns:
+    Returns
+    -------
+    list of str
         List of generated plot file paths.
     """
     if not os.path.exists(csv_path):
@@ -63,6 +77,19 @@ def plot_metrics_csv(
     if x_col not in df.columns:
         df["step"] = np.arange(len(df))
         x_col = "step"
+
+    # Resolve missing 'epoch' values on callback rows (e.g., PyTorch Lightning's
+    # LearningRateMonitor logs 'lr-*' with 'step' set and 'epoch' left as NaN).
+    if has_epoch and df["epoch"].isna().any():
+        if "step" in df.columns:
+            step_to_epoch = (
+                df[["step", "epoch"]]
+                .dropna()
+                .drop_duplicates(subset=["step"], keep="first")
+                .set_index("step")["epoch"]
+            )
+            df["epoch"] = df["epoch"].fillna(df["step"].map(step_to_epoch))
+        df["epoch"] = df["epoch"].bfill().ffill()
 
     # Identify metric columns (excluding x-axis and book-keeping columns)
     ignored_cols = {"step", "epoch", "Unnamed: 0"}
@@ -194,20 +221,37 @@ def plot_metrics_csv(
     # 2. Learning Rate Plot
     # ------------------------------------------------------------------
     if lr_metrics:
+        lr_colors = ["#2ca02c", "#1f77b4", "#ff7f0e", "#d62728", "#9467bd", "#8c564b"]
         fig_lr, ax_lr = plt.subplots(figsize=(7, 4.5), dpi=dpi)
         has_lr_data = False
-        for lr_col in lr_metrics:
+        all_lr_positive = True
+        for idx_lr, lr_col in enumerate(lr_metrics):
             sub = df[[x_col, lr_col]].dropna()
             if not sub.empty:
                 grouped = sub.groupby(x_col)[lr_col].mean().reset_index()
-                ax_lr.plot(grouped[x_col], grouped[lr_col], label=lr_col, color="#2ca02c", linewidth=2.0, marker="^", markersize=3)
+                init_val = grouped[lr_col].iloc[0]
+                final_val = grouped[lr_col].iloc[-1]
+                min_val = grouped[lr_col].min()
+                if min_val <= 0:
+                    all_lr_positive = False
+                label = f"{lr_col} (Init: {init_val:.3g}, Final: {final_val:.3g}, Min: {min_val:.3g})"
+                ax_lr.plot(
+                    grouped[x_col],
+                    grouped[lr_col],
+                    label=label,
+                    color=lr_colors[idx_lr % len(lr_colors)],
+                    linewidth=2.0,
+                    marker="^",
+                    markersize=3,
+                )
                 has_lr_data = True
 
         if has_lr_data:
             ax_lr.set_title(f"{title_prefix}: Learning Rate Schedule", fontsize=13, fontweight="bold", pad=10)
             ax_lr.set_xlabel(x_col.capitalize(), fontsize=11)
             ax_lr.set_ylabel("Learning Rate", fontsize=11)
-            ax_lr.set_yscale("log")
+            if all_lr_positive:
+                ax_lr.set_yscale("log")
             ax_lr.grid(True, which="both", linestyle="--", alpha=0.5)
             handles_lr, labels_lr = ax_lr.get_legend_handles_labels()
             if labels_lr:
@@ -296,15 +340,28 @@ def plot_metrics_csv(
                     ax.legend(frameon=True, fontsize=8)
 
             elif ptype == "lr":
-                for lr_col in item[2]:
+                lr_colors = ["#2ca02c", "#1f77b4", "#ff7f0e", "#d62728", "#9467bd", "#8c564b"]
+                all_lr_pos = True
+                for idx_lr, lr_col in enumerate(item[2]):
                     sub = df[[x_col, lr_col]].dropna()
                     if not sub.empty:
                         g = sub.groupby(x_col)[lr_col].mean().reset_index()
-                        ax.plot(g[x_col], g[lr_col], label=lr_col, color="#2ca02c", linewidth=1.8, marker="^", markersize=2.5)
+                        if g[lr_col].min() <= 0:
+                            all_lr_pos = False
+                        ax.plot(
+                            g[x_col],
+                            g[lr_col],
+                            label=lr_col,
+                            color=lr_colors[idx_lr % len(lr_colors)],
+                            linewidth=1.8,
+                            marker="^",
+                            markersize=2.5,
+                        )
                 ax.set_title("Learning Rate", fontsize=11, fontweight="bold")
                 ax.set_xlabel(x_col.capitalize(), fontsize=9)
                 ax.set_ylabel("LR", fontsize=9)
-                ax.set_yscale("log")
+                if all_lr_pos:
+                    ax.set_yscale("log")
                 ax.grid(True, which="both", linestyle="--", alpha=0.4)
                 h, l = ax.get_legend_handles_labels()
                 if l:
@@ -391,6 +448,42 @@ class CSVPlotLogger(CSVLogger):
         mirror_plots_to_savedir: bool = True,
         **kwargs,
     ) -> None:
+        """
+        Initialize the CSV logger with automatic metric plotting options.
+
+        Parameters
+        ----------
+        save_dir : str
+            Base directory for experiment logs.
+        name : str, optional
+            Experiment subfolder name. Default is ``"csv_logs"``.
+        version : int or str, optional
+            Experiment version identifier. Default is ``"version_0"``.
+        prefix : str, optional
+            String prefix prepended to logged metric keys. Default is ``""``.
+        flush_logs_every_n_steps : int, optional
+            Frequency (in steps) at which logs are flushed to disk.
+            Default is ``100``.
+        plot_each_epoch : bool, optional
+            If ``True``, regenerate plots at the end of each epoch.
+            Default is ``False``.
+        plot_on_save : bool, optional
+            Deprecated alias for ``plot_each_epoch``; overrides
+            ``plot_each_epoch`` when provided. Default is ``None``.
+        plot_dpi : int, optional
+            Resolution of saved figures in dots per inch. Default is ``300``.
+        plot_format : str, optional
+            Plot image file extension (e.g., ``"png"``, ``"pdf"``).
+            Default is ``"png"``.
+        log_scale : bool, optional
+            Whether to also render log-scale plots for loss metrics.
+            Default is ``True``.
+        mirror_plots_to_savedir : bool, optional
+            Whether to copy generated plots to ``<save_dir>/training_plots``.
+            Default is ``True``.
+        **kwargs : Any
+            Additional keyword arguments accepted for compatibility.
+        """
         super().__init__(
             save_dir=save_dir,
             name=name,

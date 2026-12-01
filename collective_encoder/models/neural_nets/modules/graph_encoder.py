@@ -6,23 +6,38 @@ from .mp_modules import ScalarFeatureEmbedding, AttentionMP, EdgeModel
 from collective_encoder import TENSOR_PRECISION
 
 class BondGraphEncoder(nn.Module):
-    """Bond-based message passing GNN Encoder with multi-head attention and Set2Set pooling.
+    """Bond-based message passing GNN encoder with multi-head attention and Set2Set pooling.
 
     Steps:
-      1. Per-scalar feature MLP embeddings summed to initial node embedding h.
-      2. L attention message passing layers (each with residual, BatchNorm, ELU).
+      1. Per-scalar feature MLP embeddings summed to initial node and edge embeddings.
+      2. L attention message passing layers (each with BatchNorm and ELU).
       3. Set2Set pooling over nodes for T processing steps.
-      4. Final linear layer maps pooled embedding to latent_dim.
+      4. Final linear layer maps the pooled embedding to ``latent_dim``.
 
-    Args:
-        in_features: Number of scalar node features (default 3 for bond nodes).
-        edge_dim: Edge feature dimension (default 3: angle one-hot + value).
-        hidden_dim: Hidden embedding size.
-        num_layers: Number of message passing layers (L).
-        heads: Attention heads.
-        set2set_steps: T processing steps for Set2Set.
-        latent_dim: Output latent embedding size.
-        dropout: Dropout applied to attention coefficients.
+    Parameters
+    ----------
+    node_feat : int
+        Number of input scalar node features.
+    edge_feat : int
+        Number of input scalar edge features.
+    latent_dim : int
+        Dimension of the output latent embedding.
+    node_embed_dim : int, default=10
+        Output dimension of the node feature embedding module.
+    edge_embed_dim : int, default=2
+        Output dimension of the edge feature embedding module.
+    hidden_dim : int, default=128
+        Hidden embedding dimension used in message passing and pooling.
+    num_layers : int, default=4
+        Number of message passing layers (L).
+    heads : int, default=4
+        Number of multi-head attention heads.
+    set2set_steps : int, default=3
+        Number of processing steps (T) for Set2Set graph pooling.
+    dropout : float, default=0.0
+        Dropout rate applied to attention coefficients.
+    dtype : torch.dtype, default=TENSOR_PRECISION
+        Data type for model parameters.
     """
     def __init__(
         self,
@@ -38,6 +53,33 @@ class BondGraphEncoder(nn.Module):
         dropout: float = 0.0,
         dtype: torch.dtype = TENSOR_PRECISION
     ):
+        """Initialize the bond-graph encoder modules.
+
+        Parameters
+        ----------
+        node_feat : int
+            Number of input scalar node features.
+        edge_feat : int
+            Number of input scalar edge features.
+        latent_dim : int
+            Dimension of the output latent embedding.
+        node_embed_dim : int, default=10
+            Output dimension of the node feature embedding module.
+        edge_embed_dim : int, default=2
+            Output dimension of the edge feature embedding module.
+        hidden_dim : int, default=128
+            Hidden embedding dimension used in message passing and pooling.
+        num_layers : int, default=4
+            Number of message passing layers.
+        heads : int, default=4
+            Number of attention heads in each message passing layer.
+        set2set_steps : int, default=3
+            Number of processing steps for Set2Set pooling.
+        dropout : float, default=0.0
+            Dropout rate applied to attention coefficients.
+        dtype : torch.dtype, default=TENSOR_PRECISION
+            Data type for model parameters.
+        """
         super().__init__()
         self.node_embed_dim = node_embed_dim
         self.edge_embed_dim = edge_embed_dim
@@ -60,6 +102,7 @@ class BondGraphEncoder(nn.Module):
         self.readout = nn.Linear(2 * hidden_dim, latent_dim, dtype=dtype)
     
     def _setup_attention_layers(self):
+        """Initialize the sequence of attention message passing layers in ``self.layers``."""
         self.layers = nn.ModuleList([
             AttentionMP(node_feat_dim=self.node_dim if i == 0 else self.hidden_dim, 
                     edge_feat_dim=self.edge_dim, 
@@ -72,6 +115,26 @@ class BondGraphEncoder(nn.Module):
         ])
     
     def _mp(self, h, e, edge_index, batch):
+        """Run the message passing stack with batch normalization and ELU activations.
+
+        Parameters
+        ----------
+        h : torch.Tensor
+            Initial node embeddings of shape ``(N, node_dim)``.
+        e : torch.Tensor
+            Initial edge embeddings of shape ``(E, edge_dim)``.
+        edge_index : torch.Tensor
+            Graph connectivity in COO format of shape ``(2, E)``.
+        batch : torch.Tensor
+            Batch assignment vector mapping each node to its graph index,
+            of shape ``(N,)``.
+
+        Returns
+        -------
+        tuple of (torch.Tensor, torch.Tensor)
+            Updated node embeddings of shape ``(N, hidden_dim)`` and edge
+            embeddings of shape ``(E, edge_dim)``.
+        """
         for mp, bn in zip(self.layers, self.bns):
             h = mp(h, edge_index, e)
             h = bn(h)
@@ -79,6 +142,19 @@ class BondGraphEncoder(nn.Module):
         return h, e
 
     def forward(self, data) -> Tensor:
+        """Encode a graph or batch of graphs into latent vectors.
+
+        Parameters
+        ----------
+        data : torch_geometric.data.Data or torch_geometric.data.Batch
+            Input graph object with attributes ``x``, ``edge_index``, and
+            optional ``edge_attr`` and ``batch``.
+
+        Returns
+        -------
+        torch.Tensor
+            Latent graph representations of shape ``(batch_size, latent_dim)``.
+        """
         x, edge_index, edge_attr = data.x, data.edge_index, getattr(data, 'edge_attr', None)
         if edge_attr is None:
             # create zero edge features if missing
@@ -96,7 +172,11 @@ class BondGraphEncoder(nn.Module):
         return latent
 
 class BondGraphEncoderV2(BondGraphEncoder):
-    """BondGraphEncoderV2 extends BondGraphEncoder to support edge features updates in the message passing layers.
+    """Bond-graph encoder with edge feature updates in message passing layers.
+
+    Extends :class:`BondGraphEncoder` by wrapping each :class:`AttentionMP`
+    layer and an :class:`EdgeModel` inside a PyTorch Geometric ``MetaLayer`` so
+    both edge and node embeddings are updated at every message passing step.
     """
     def _setup_attention_layers(self):
         self.layers = nn.ModuleList([

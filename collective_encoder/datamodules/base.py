@@ -1,5 +1,5 @@
 from abc import ABC
-from typing import Dict, List, Any
+from typing import Dict, List, Any, Optional
 
 import numpy as np
 from sklearn.preprocessing import StandardScaler, MinMaxScaler
@@ -14,20 +14,32 @@ import gslibs.validation as gsv
 class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
     """
     Base class for all PyTorch Lightning DataModules in the collective encoder framework.
-    Provides common functionality for data normalization, dataloader creation, and batch handling.
 
-    This is a generic base class that should work with any type of data (coordinates, COLVAR, KMC, etc.).
+    Provides common functionality for data normalization, dataloader creation,
+    batch-size management, compatibility checking, and data analyser execution.
+    This is a generic base class designed to work with any data modality
+    (coordinates, COLVAR, KMC, etc.).
 
-    Args:
-        train_size (int): Number of training samples.
-        batch_size (int): Batch size for training.
-        validation_size (int, optional): Number of validation samples. Default is 0.
-        val_batch_size (int, optional): Batch size for validation. Default is 0.
-        test_size (int, optional): Number of test samples. Default is 0.
-        test_batch_size (int, optional): Batch size for testing. Default is 0.
-        norm_type (str, optional): Type of normalization to apply ('standard' or 'minmax'). Default is 'standard'.
-        num_workers (int, optional): Number of workers for data loading. Default is 1.
-        kwargs: Additional keyword arguments to be passed to base classes.
+    Parameters
+    ----------
+    args : dict of str to Any, optional
+        Configuration dictionary validated by :class:`~collective_encoder.common.module.CEModule`.
+        Expected keys include:
+
+        - ``train_size`` (int): Number of training samples (required).
+        - ``batch_size`` (int): Batch size for training (required).
+        - ``validation_size`` (int, optional): Number of validation samples (default ``0``).
+        - ``val_batch_size`` (int, optional): Batch size for validation (default ``0``).
+        - ``test_size`` (int, optional): Number of test samples (default ``0``).
+        - ``test_batch_size`` (int, optional): Batch size for testing (default ``0``).
+        - ``predict_size`` (int, optional): Number of prediction samples (default ``0``).
+        - ``predict_batch_size`` (int, optional): Batch size for prediction (default ``0``).
+        - ``norm_type`` (str, optional): Normalization type, ``'standard'`` or ``'minmax'`` (default ``'standard'``).
+        - ``num_workers`` (int, optional): Number of DataLoader worker processes (default ``1``).
+        - ``data_analysers`` (list of dict, optional): Analyser specifications run after data preparation (default ``None``).
+    **kwargs : Any
+        Additional runtime metadata keyword arguments forwarded to
+        :class:`~collective_encoder.common.module.CEModule`.
     """
 
     # To be overridden by subclasses
@@ -51,6 +63,24 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
                  args: Dict[str, Any] = None,
                  **kwargs,
                  ):
+        """
+        Initialize the DataModule, validate dataset/batch sizes, and check compatibility.
+
+        Parameters
+        ----------
+        args : dict of str to Any, optional
+            Configuration dictionary containing split sizes, batch sizes,
+            normalization settings, and optional data analyser definitions.
+        **kwargs : Any
+            Runtime metadata keyword arguments forwarded to
+            :class:`~collective_encoder.common.module.CEModule`.
+
+        Raises
+        ------
+        ValueError
+            If both ``train_size`` and ``predict_size`` are zero, or if any
+            configured datareader or dataset type is incompatible with this DataModule.
+        """
         pl.LightningDataModule.__init__(self)
         CEModule.__init__(self, args, **kwargs)
 
@@ -85,10 +115,26 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
         self.dl_cls = None
         self.check_module_compatibility()
     
-    def ext_analyse_data(self, 
-                         data_analysers: List[Dict[str, Any]]):
-        """External method to trigger data analysis."""
-        self._call_analysers(data_analysers, metargs=self.get_run_args())
+    def ext_analyse_data(
+        self,
+        data_analysers: List[Dict[str, Any]],
+        metargs: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        """
+        Run external data analysers on the prepared dataset splits.
+
+        Parameters
+        ----------
+        data_analysers : list of dict
+            List of analyser specification dictionaries, each containing
+            ``analyser_type`` and optional ``analyser_args``.
+        metargs : dict, optional
+            Runtime metadata arguments (``run_dir``, ``verbose``,
+            ``root_logger_name``) used to initialize the analysers. Defaults to
+            ``self.get_run_args()`` when ``None``.
+        """
+        run_metargs = metargs if metargs is not None else self.get_run_args()
+        self._call_analysers(data_analysers, metargs=run_metargs)
 
     def _analyze_data(self):
         """Run data analysis if data analysers are specified."""
@@ -99,6 +145,17 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
     def _call_analysers(self, 
                         data_analysers: List[Dict[str, Any]], 
                         metargs: Dict[str, Any]):
+        """
+        Instantiate and execute registered data analysers across non-empty splits.
+
+        Parameters
+        ----------
+        data_analysers : list of dict
+            List of analyser specification dictionaries, each containing
+            ``analyser_type`` and optional ``analyser_args``.
+        metargs : dict of str to Any
+            Runtime metadata arguments forwarded when initializing each analyser.
+        """
         from collective_encoder.common.registry import get_module
         for analyser_info in data_analysers:
             analyser_type = analyser_info.get('analyser_type', None)
@@ -121,7 +178,14 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
                 analyser.write_data(self.predict_data, label="predict")
 
     def _check_batch_sizes(self):
-        """Validate batch sizes against dataset sizes."""
+        """
+        Default zero-valued optional batch sizes to their split sizes and validate bounds.
+
+        Raises
+        ------
+        ValueError
+            If any split's batch size exceeds the corresponding dataset split size.
+        """
         if self.val_batch_size == 0:
             self.val_batch_size = self.validation_size
         if self.test_batch_size == 0:
@@ -139,6 +203,20 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
             self.raise_error("Predict batch size must be less than or equal to the predict size")
 
     def set_batch_sizes(self, sizes: Dict[str, int]):
+        """
+        Update one or more split batch sizes and re-validate against split lengths.
+
+        Parameters
+        ----------
+        sizes : dict of str to int
+            Mapping with any subset of keys ``'batch_size'``, ``'val_batch_size'``,
+            ``'test_batch_size'``, and ``'predict_batch_size'``.
+
+        Raises
+        ------
+        ValueError
+            If any updated batch size exceeds its corresponding split size.
+        """
         if 'batch_size' in sizes:
             self.batch_size = sizes['batch_size']
         if 'val_batch_size' in sizes:
@@ -150,23 +228,60 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
         self._check_batch_sizes()
 
     def set_batch_size(self, batch_size: int):
-        """Set the batch size for training."""
+        """
+        Set the batch size for training.
+
+        Parameters
+        ----------
+        batch_size : int
+            New training batch size.
+        """
         self.set_batch_sizes({'batch_size': batch_size})
     
     def set_val_batch_size(self, val_batch_size: int):
-        """Set the batch size for validation."""
+        """
+        Set the batch size for validation.
+
+        Parameters
+        ----------
+        val_batch_size : int
+            New validation batch size.
+        """
         self.set_batch_sizes({'val_batch_size': val_batch_size})
     
     def set_test_batch_size(self, test_batch_size: int):
-        """Set the batch size for testing."""
+        """
+        Set the batch size for testing.
+
+        Parameters
+        ----------
+        test_batch_size : int
+            New test batch size.
+        """
         self.set_batch_sizes({'test_batch_size': test_batch_size})
     
     def set_predict_batch_size(self, predict_batch_size: int):
-        """Set the batch size for prediction."""
+        """
+        Set the batch size for prediction.
+
+        Parameters
+        ----------
+        predict_batch_size : int
+            New prediction batch size.
+        """
         self.set_batch_sizes({'predict_batch_size': predict_batch_size})
 
     def fit_target_scaler(self):
-        """Fit the target scaler on training, validation, and test data."""
+        """
+        Fit the target scaler on available training, validation, and test data.
+
+        No-op if ``self.target_scaler`` has already been fitted.
+
+        Raises
+        ------
+        ValueError
+            If ``self.norm_type`` is neither ``'standard'`` nor ``'minmax'``.
+        """
         if self.target_scaler is not None:
             return
 
@@ -189,7 +304,23 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
 
     # Common dataloader methods
     def get_dataloader(self, data, batch_size, shuffle=False):
-        """Create a dataloader for the given dataset."""
+        """
+        Create a DataLoader for the given dataset using ``self.dl_cls`` or PyTorch's default.
+
+        Parameters
+        ----------
+        data : torch.utils.data.Dataset
+            Dataset instance to wrap.
+        batch_size : int
+            Number of samples per batch.
+        shuffle : bool, optional
+            Whether to shuffle samples each epoch. Defaults to ``False``.
+
+        Returns
+        -------
+        torch.utils.data.DataLoader
+            Configured DataLoader instance (or an instance of ``self.dl_cls``).
+        """
         if self.dl_cls is None:
             return torch.utils.data.DataLoader(
                 data,
@@ -210,27 +341,73 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
             )
 
     def train_dataloader(self):
-        """Return training dataloader."""
+        """
+        Return the training DataLoader.
+
+        Returns
+        -------
+        torch.utils.data.DataLoader
+            Shuffled DataLoader over ``self.train_data``.
+        """
         return self.get_dataloader(self.train_data, self.batch_size, shuffle=True)
 
     def val_dataloader(self):
-        """Return validation dataloader."""
+        """
+        Return the validation DataLoader.
+
+        Returns
+        -------
+        torch.utils.data.DataLoader
+            Non-shuffled DataLoader over ``self.val_data``.
+
+        Raises
+        ------
+        ValueError
+            If validation data is ``None`` or empty.
+        """
         if self.val_data is None or len(self.val_data) == 0:
             raise ValueError("Validation data is not available")
         return self.get_dataloader(self.val_data, self.val_batch_size, shuffle=False)
 
     def test_dataloader(self):
-        """Return test dataloader."""
+        """
+        Return the test DataLoader.
+
+        Returns
+        -------
+        torch.utils.data.DataLoader
+            Non-shuffled DataLoader over ``self.test_data``.
+
+        Raises
+        ------
+        ValueError
+            If test data is ``None`` or empty.
+        """
         if self.test_data is None or len(self.test_data) == 0:
             raise ValueError("Test data is not available")
         return self.get_dataloader(self.test_data, self.test_batch_size, shuffle=False)
 
     def predict_dataloader(self):
-        """Return prediction dataloader."""
+        """
+        Return the prediction DataLoader yielding all prediction samples in one batch.
+
+        Returns
+        -------
+        torch.utils.data.DataLoader
+            Non-shuffled DataLoader over ``self.predict_data``.
+        """
         return self.get_dataloader(self.predict_data, len(self.predict_data), shuffle=False)
 
     def full_dataloader(self):
-        """Return dataloader with all data combined."""
+        """
+        Return a single-batch DataLoader combining all available dataset splits.
+
+        Returns
+        -------
+        torch.utils.data.DataLoader
+            Non-shuffled DataLoader spanning train, validation, test, and
+            prediction splits.
+        """
         all_data = self.train_data
         if self.val_data is not None and len(self.val_data) > 0:
             all_data = torch.utils.data.ConcatDataset([all_data, self.val_data])
@@ -241,45 +418,112 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
         return self.get_dataloader(all_data, len(all_data), shuffle=False)
 
     def get_full_batch(self):
-        """Get a full batch containing all data."""
+        """
+        Retrieve a single batch containing all combined samples across splits.
+
+        Returns
+        -------
+        Any
+            The full batch yielded by :meth:`full_dataloader`.
+        """
         dl = self.full_dataloader()
         return next(iter(dl))
 
     # Scaler methods
     def target_scaler_transform(self, X):
-        """Transform data using the fitted target scaler."""
+        """
+        Transform data using the fitted target scaler.
+
+        Parameters
+        ----------
+        X : array_like
+            Input feature matrix to normalize.
+
+        Returns
+        -------
+        numpy.ndarray
+            Normalized data array.
+        """
         self.fit_target_scaler()
         return self.target_scaler.transform(X)
 
     def target_inverse_scaler(self, X):
-        """Inverse transform data using the fitted target scaler."""
+        """
+        Inverse-transform normalized data back to the original scale.
+
+        Parameters
+        ----------
+        X : array_like
+            Normalized feature matrix.
+
+        Returns
+        -------
+        numpy.ndarray
+            Data array mapped back to original scale.
+        """
         self.fit_target_scaler()
         return self.target_scaler.inverse_transform(X)
 
     def get_scaler_mean(self):
-        """Get the mean from the target scaler."""
+        """
+        Return the location parameter of the fitted target scaler.
+
+        Returns
+        -------
+        numpy.ndarray
+            ``data_min_`` for ``'minmax'`` scaling, or ``mean_`` for ``'standard'`` scaling.
+        """
         self.fit_target_scaler()
         if self.norm_type == 'minmax':
             return self.target_scaler.data_min_
         return self.target_scaler.mean_
 
     def get_scaler_var(self):
-        """Get the variance from the target scaler."""
+        """
+        Return the per-feature variance from the fitted target scaler.
+
+        Returns
+        -------
+        numpy.ndarray
+            Variance array ``target_scaler.var_``.
+        """
         self.fit_target_scaler()
         return self.target_scaler.var_
 
     def get_scaler_scale(self):
-        """Get the scale from the target scaler."""
+        """
+        Return the per-feature scale factor from the fitted target scaler.
+
+        Returns
+        -------
+        numpy.ndarray
+            Scale array ``target_scaler.scale_``.
+        """
         self.fit_target_scaler()
         return self.target_scaler.scale_
 
     # Dataset information methods
     def get_datapoint_shape(self):
-        """Get the shape of a single datapoint."""
+        """
+        Return the shape of a single datapoint in the dataset.
+
+        Returns
+        -------
+        tuple of int or None
+            Shape of a single datapoint, or ``None`` if not yet initialized.
+        """
         return self.datapoint_shape
 
     def get_dataset(self):
-        """Get the combined train + val + test dataset for full-data operations."""
+        """
+        Return the combined train, validation, and test dataset for full-data operations.
+
+        Returns
+        -------
+        torch.utils.data.Dataset
+            ``self.train_data`` when it is the only split, otherwise a
+            :class:`torch.utils.data.ConcatDataset` of available splits.
+        """
         parts = [self.train_data]
         if self.val_data is not None:
             parts.append(self.val_data)
@@ -288,6 +532,19 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
         return ConcatDataset(parts) if len(parts) > 1 else parts[0]
     
     def get_any_dataset(self):
+        """
+        Return the first non-empty dataset split among train, val, test, and predict.
+
+        Returns
+        -------
+        torch.utils.data.Dataset
+            The first available non-empty dataset split.
+
+        Raises
+        ------
+        ValueError
+            If all dataset splits are ``None`` or empty.
+        """
         if self.train_data is not None and len(self.train_data) > 0:
             return self.train_data
         elif self.val_data is not None and len(self.val_data) > 0:
@@ -300,48 +557,124 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
             self.raise_error("No datasets are available to return")
     
     def get_train_dataset(self):
-        """Get the training dataset."""
+        """
+        Return the training dataset.
+
+        Returns
+        -------
+        torch.utils.data.Dataset or None
+            The training dataset split.
+        """
         return self.train_data
     
     def get_val_dataset(self):
-        """Get the validation dataset."""
+        """
+        Return the validation dataset.
+
+        Returns
+        -------
+        torch.utils.data.Dataset or None
+            The validation dataset split.
+        """
         return self.val_data
 
     def get_test_dataset(self):
-        """Get the test dataset."""
+        """
+        Return the test dataset.
+
+        Returns
+        -------
+        torch.utils.data.Dataset or None
+            The test dataset split.
+        """
         return self.test_data
 
     def get_predict_dataset(self):
-        """Get the prediction dataset."""
+        """
+        Return the prediction dataset.
+
+        Returns
+        -------
+        torch.utils.data.Dataset or None
+            The prediction dataset split.
+        """
         return self.predict_data
 
     def set_num_workers(self, num_workers: int):
-        """Set the number of workers for data loading."""
+        """
+        Set the number of worker processes used by DataLoaders.
+
+        Parameters
+        ----------
+        num_workers : int
+            Number of DataLoader worker processes.
+        """
         self.num_workers = num_workers
     
     def get_label_names(self) -> List[str]:
-        """Get the names of the label columns produced by the labeler."""
+        """
+        Return the names of the label columns produced by the labeler.
+
+        Returns
+        -------
+        list of str
+            List of label names.
+        """
         return self.label_list
 
     @classmethod
     def get_compatible_datareaders(cls) -> List[str]:
-        """Get list of compatible datareader types."""
+        """
+        Return the list of datareader identifiers compatible with this DataModule.
+
+        Returns
+        -------
+        list of str
+            Supported datareader identifiers.
+        """
         return cls._COMPATIBLE_DATAREADERS
 
     @classmethod
     def get_compatible_datasets(cls) -> List[str]:
-        """Get list of compatible dataset types."""
+        """
+        Return the list of dataset identifiers compatible with this DataModule.
+
+        Returns
+        -------
+        list of str
+            Supported dataset identifiers.
+        """
         return cls._COMPATIBLE_DATASETS
 
     def check_module_compatibility(self):
-        """Check if the provided datareader, dataset, and labeler types are compatible with this DataModule."""
+        """
+        Check that configured ``datareader_type`` and ``dataset_type`` are compatible.
+
+        Raises
+        ------
+        ValueError
+            If the configured datareader or dataset identifier is not supported
+            by this DataModule.
+        """
         if hasattr(self, 'datareader_type') and self.datareader_type is not None:
             self.check_datareader_compatibility(self.datareader_type)
         if hasattr(self, 'dataset_type') and self.dataset_type is not None:
             self.check_dataset_compatibility(self.dataset_type)
 
     def check_datareader_compatibility(self, datareader_id : str):
-        """Check if the provided datareader type is compatible with this DataModule."""
+        """
+        Check if the provided datareader type is compatible with this DataModule.
+
+        Parameters
+        ----------
+        datareader_id : str
+            Identifier string of the datareader to validate.
+
+        Raises
+        ------
+        ValueError
+            If ``datareader_id`` is not in :meth:`get_compatible_datareaders`.
+        """
         compatible_datareaders = self.get_compatible_datareaders()
         if datareader_id not in compatible_datareaders:
             raise ValueError(f"Datareader type {datareader_id} is not compatible "
@@ -349,7 +682,19 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
                              f"{compatible_datareaders}")
     
     def check_dataset_compatibility(self, dataset_id : str):
-        """Check if the provided dataset type is compatible with this DataModule."""
+        """
+        Check if the provided dataset type is compatible with this DataModule.
+
+        Parameters
+        ----------
+        dataset_id : str
+            Identifier string of the dataset to validate.
+
+        Raises
+        ------
+        ValueError
+            If ``dataset_id`` is not in :meth:`get_compatible_datasets`.
+        """
         compatible_datasets = self.get_compatible_datasets()
         if dataset_id not in compatible_datasets:
             raise ValueError(f"Dataset type {dataset_id} is not compatible "

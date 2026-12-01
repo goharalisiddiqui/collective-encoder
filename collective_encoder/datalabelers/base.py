@@ -63,6 +63,11 @@ class BaseLabeler(CEModule, ABC):
         -------
         list of str
             Names of the generated label dictionary keys.
+
+        Raises
+        ------
+        NotImplementedError
+            If not implemented by a subclass.
         """
         raise NotImplementedError
 
@@ -80,5 +85,10 @@ class BaseLabeler(CEModule, ABC):
         -------
         dict of str to numpy.ndarray
             Dictionary mapping each label name to its computed NumPy array.
+
+        Raises
+        ------
+        NotImplementedError
+            If not implemented by a subclass.
         """
         raise NotImplementedError

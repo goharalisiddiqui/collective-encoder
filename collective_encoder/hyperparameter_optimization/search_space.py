@@ -17,6 +17,16 @@ class SearchSpace:
     """
 
     def __init__(self, space_config: Dict[str, Any]):
+        """
+        Initialize the search space from a declarative parameter specification dictionary.
+
+        Parameters
+        ----------
+        space_config : dict of str to Any
+            Mapping of hyperparameter names to their search specifications
+            (lists of choices, distribution dicts, or fixed scalar values).
+            Defaults to an empty dictionary if ``None`` or empty.
+        """
         self.space_config = space_config or {}
 
     def is_grid_compatible(self) -> bool:

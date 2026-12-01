@@ -13,6 +13,7 @@ from collective_encoder.testplotters.transforms import add_transformed
 class BaseDisentanglementMetric(BaseTestPlotter):
     """
     Abstract base class for unsupervised / supervised disentanglement metrics.
+
     Provides a unified pipeline for:
       - Variable collection and selection parsing (labels, latents, metadata, transforms)
       - Representation formatting and validation
@@ -21,6 +22,15 @@ class BaseDisentanglementMetric(BaseTestPlotter):
       - Student-t confidence interval calculation
       - Standardized reporting to results.txt and .npy export
       - Heatmap / Confusion matrix rendering and output directory organization
+
+    Parameters
+    ----------
+    args : dict of str to Any, optional
+        Configuration dictionary specifying required keys
+        (``generative_factors``, ``latent_dimensions``) and optional evaluation
+        parameters.
+    **kwargs
+        Additional keyword arguments forwarded to ``BaseTestPlotter.__init__``.
     """
     _IDENTIFIER = "BaseDisentanglementMetric"
     _REQUIRED_ARGS = BaseTestPlotter._REQUIRED_ARGS + [
@@ -40,6 +50,20 @@ class BaseDisentanglementMetric(BaseTestPlotter):
     })
 
     def __init__(self, args: Dict[str, Any] = None, **kwargs):
+        """
+        Initialize the disentanglement metric plotter and output paths.
+
+        Creates the ``data`` subdirectory under ``self.outpath`` for exported
+        ``.npy`` arrays and sets the path to ``results.txt``.
+
+        Parameters
+        ----------
+        args : dict of str to Any, optional
+            Configuration dictionary for the disentanglement metric.
+        **kwargs
+            Additional keyword arguments forwarded to
+            ``BaseTestPlotter.__init__``.
+        """
         super().__init__(args, **kwargs)
         
         # Dedicated data folder for .npy datasets and data plots
@@ -53,8 +77,33 @@ class BaseDisentanglementMetric(BaseTestPlotter):
 
     def plot(self, data, latent, pred, labels, meta) -> None:
         """
-        Main execution pipeline for disentanglement evaluation.
-        Parses inputs and dispatches to _run_evaluation.
+        Run the main execution pipeline for disentanglement evaluation.
+
+        Parses configured selections for labels, latents, and metadata, applies
+        configured value transforms, resolves generative factors and latent
+        dimensions, validates sample counts and dimensionalities, and dispatches
+        to :meth:`_run_evaluation`.
+
+        Parameters
+        ----------
+        data : numpy.ndarray or dict of str to numpy.ndarray or None
+            Collected input data.
+        latent : numpy.ndarray or dict of str to numpy.ndarray or None
+            Collected latent representations.
+        pred : numpy.ndarray or dict of str to numpy.ndarray or None
+            Collected predictions.
+        labels : numpy.ndarray or dict of str to numpy.ndarray or None
+            Collected ground-truth labels.
+        meta : numpy.ndarray or dict of str to numpy.ndarray or None
+            Collected metadata.
+
+        Raises
+        ------
+        ValueError
+            If ``generative_factors`` or ``latent_dimensions`` has an
+            unsupported type, references missing keys, contains non-1D latent
+            dimensions, provides fewer than 2 generative factors, or has
+            mismatched sample counts.
         """
         try:
             labels = self._parse_selection(self.labels_selection, labels, "labels")
@@ -153,8 +202,31 @@ class BaseDisentanglementMetric(BaseTestPlotter):
         latent_dim_names: List[str],
     ) -> None:
         """
-        Default execution pipeline for classification-based metrics (e.g. Beta, Factor).
-        Metrics based on information theory or regression can override this method.
+        Execute the default classification-based disentanglement pipeline.
+
+        Constructs the metric dataset, optionally plots diagnostic training
+        points, trains and evaluates multiple classifiers across random seeds,
+        logs and saves summary results, and optionally plots the averaged
+        confusion matrix. Metrics based on information theory or regression can
+        override this method.
+
+        Parameters
+        ----------
+        factor_dict : dict of str to numpy.ndarray
+            Mapping from generative factor names to 1D arrays of shape ``(N,)``.
+        latent_array : numpy.ndarray
+            2D array of latent representations with shape ``(N, D)``.
+        factor_names : list of str
+            Ordered list of generative factor names corresponding to
+            ``factor_dict``.
+        latent_dim_names : list of str
+            Ordered list of latent dimension names of length ``D``.
+
+        Raises
+        ------
+        ValueError
+            If dataset construction produces zero samples or fewer than two
+            unique target classes.
         """
         X, y, factor_sample_counts, diagnostic_info = self._construct_dataset(
             factor_dict=factor_dict,
@@ -204,11 +276,59 @@ class BaseDisentanglementMetric(BaseTestPlotter):
         factor_dict: Dict[str, np.ndarray],
         latent_array: np.ndarray,
     ) -> Tuple[np.ndarray, np.ndarray, Dict[str, int], Any]:
-        """Subclasses for pair/batch classification implement this method."""
+        """
+        Construct the feature matrix and target labels for classifier-based metrics.
+
+        Subclasses implementing pair- or batch-classification disentanglement
+        metrics must override this method.
+
+        Parameters
+        ----------
+        factor_dict : dict of str to numpy.ndarray
+            Mapping from generative factor names to 1D arrays of shape ``(N,)``.
+        latent_array : numpy.ndarray
+            2D array of latent representations with shape ``(N, D)``.
+
+        Returns
+        -------
+        X : numpy.ndarray
+            Constructed feature matrix for classification.
+        y : numpy.ndarray
+            1D array of integer class labels indexing into ``factor_names``.
+        factor_sample_counts : dict of str to int
+            Number of constructed samples per generative factor.
+        diagnostic_info : Any
+            Optional metric-specific diagnostic data used for plotting training
+            points.
+
+        Raises
+        ------
+        NotImplementedError
+            Always raised unless overridden by a subclass.
+        """
         raise NotImplementedError("Subclasses must implement _construct_dataset.")
 
     def _get_classifier(self, seed: Optional[int] = None) -> Any:
-        """Subclasses for classification implement this method."""
+        """
+        Instantiate and return a classifier for disentanglement evaluation.
+
+        Subclasses for classification-based metrics must implement this method.
+
+        Parameters
+        ----------
+        seed : int, optional
+            Random seed for reproducible classifier initialization/training.
+
+        Returns
+        -------
+        Any
+            An unfitted classifier exposing ``fit`` and ``predict`` methods.
+
+        Raises
+        ------
+        NotImplementedError
+            Always raised unless overridden by a subclass.
+        """
         raise NotImplementedError("Subclasses must implement _get_classifier.")
 
     def _plot_and_save_training_points(
@@ -221,14 +341,57 @@ class BaseDisentanglementMetric(BaseTestPlotter):
         factor_names: List[str],
         latent_dim_names: Optional[List[str]] = None,
     ) -> None:
-        """Subclasses implement metric-specific diagnostic visualizations."""
+        """
+        Generate and save metric-specific diagnostic plots of training samples.
+
+        Subclasses may override this hook to visualize constructed pairs,
+        batches, or feature distributions when ``plot_training_points`` is
+        enabled.
+
+        Parameters
+        ----------
+        factor_dict : dict of str to numpy.ndarray
+            Mapping from generative factor names to 1D arrays of shape ``(N,)``.
+        latent_array : numpy.ndarray
+            2D array of latent representations with shape ``(N, D)``.
+        diagnostic_info : Any
+            Metric-specific diagnostic payload returned by
+            :meth:`_construct_dataset`.
+        X : numpy.ndarray
+            Constructed feature matrix.
+        y : numpy.ndarray
+            Constructed integer class labels.
+        factor_names : list of str
+            Ordered list of generative factor names.
+        latent_dim_names : list of str, optional
+            Ordered list of latent dimension names.
+        """
         pass
 
     # -------------------------------------------------------------------------
     # Shared Helper Methods: Data Extraction & Validation
     # -------------------------------------------------------------------------
     def _extract_factors_dict(self, labels: Any) -> Dict[str, np.ndarray]:
-        """Ensures labels is converted to a dictionary of 1D numpy arrays."""
+        """
+        Convert labels into a dictionary mapping factor names to 1D NumPy arrays.
+
+        Parameters
+        ----------
+        labels : dict or numpy.ndarray
+            Labels provided either as a dictionary of 1D (or squeezable) arrays
+            or as a 1D/2D NumPy array.
+
+        Returns
+        -------
+        dict of str to numpy.ndarray
+            Dictionary mapping string factor names to 1D NumPy arrays.
+
+        Raises
+        ------
+        ValueError
+            If a dictionary value cannot be squeezed to 1D, if a NumPy array is
+            not 1D or 2D, or if ``labels`` has an unsupported type.
+        """
         if isinstance(labels, dict):
             factor_dict = {}
             for k, v in labels.items():
@@ -250,7 +413,27 @@ class BaseDisentanglementMetric(BaseTestPlotter):
             self.raise_error(f"Unsupported type for labels: {type(labels)}. Expected dict or numpy array.")
 
     def _extract_latent_array(self, latent: Any) -> np.ndarray:
-        """Ensures latent representations are formatted as a 2D numpy array (N, D)."""
+        """
+        Format latent representations as a 2D NumPy array of shape ``(N, D)``.
+
+        Parameters
+        ----------
+        latent : dict or numpy.ndarray
+            Latent representations as either a dictionary of 1D or 2D arrays or
+            a 1D/2D NumPy array.
+
+        Returns
+        -------
+        numpy.ndarray
+            2D array of shape ``(N, D)`` containing the latent representations.
+
+        Raises
+        ------
+        ValueError
+            If a dictionary contains incompatible array dimensionalities, if a
+            NumPy array is not 1D or 2D, or if ``latent`` has an unsupported
+            type.
+        """
         if isinstance(latent, dict):
             arrays = [np.asarray(v) for v in latent.values()]
             if all(a.ndim == 1 for a in arrays):
@@ -270,11 +453,40 @@ class BaseDisentanglementMetric(BaseTestPlotter):
             self.raise_error(f"Unsupported type for latent: {type(latent)}. Expected dict or numpy array.")
 
     def _get_factor_tolerance(self, factor_name: str) -> float:
+        """
+        Return the fixed-factor tolerance for a given generative factor.
+
+        Parameters
+        ----------
+        factor_name : str
+            Name of the generative factor.
+
+        Returns
+        -------
+        float
+            Tolerance threshold for considering two samples to share the same
+            value of ``factor_name`` (defaults to ``0.05`` if omitted from a
+            per-factor dictionary).
+        """
         if isinstance(self.factor_tolerances, dict):
             return float(self.factor_tolerances.get(factor_name, 0.05))
         return float(self.factor_tolerances)
 
     def _get_variation_threshold(self, factor_name: str) -> float:
+        """
+        Return the minimum variation threshold for a given generative factor.
+
+        Parameters
+        ----------
+        factor_name : str
+            Name of the generative factor.
+
+        Returns
+        -------
+        float
+            Variation threshold for ``factor_name`` (defaults to ``0.1`` if
+            omitted from a per-factor dictionary).
+        """
         if isinstance(self.variation_threshold, dict):
             return float(self.variation_threshold.get(factor_name, 0.1))
         return float(self.variation_threshold)
@@ -283,7 +495,24 @@ class BaseDisentanglementMetric(BaseTestPlotter):
     # Shared Helper Methods: Information Theory & Statistics
     # -------------------------------------------------------------------------
     def _discretize_variable(self, arr: np.ndarray, num_bins: int = 20) -> np.ndarray:
-        """Discretizes a 1D continuous array into integer bin indices [0, num_bins - 1]."""
+        """
+        Discretize a 1D continuous array into integer bin indices in ``[0, num_bins - 1]``.
+
+        Arrays with at most ``num_bins`` unique values are mapped directly to
+        contiguous integer category indices, and constant arrays return zeros.
+
+        Parameters
+        ----------
+        arr : numpy.ndarray
+            Input 1D (or flattenable) numeric array to discretize.
+        num_bins : int, default=20
+            Number of equal-width bins to use for continuous values.
+
+        Returns
+        -------
+        numpy.ndarray
+            1D integer array of bin indices.
+        """
         arr_1d = np.squeeze(np.asarray(arr, dtype=float))
         if arr_1d.ndim != 1:
             arr_1d = arr_1d.flatten()
@@ -302,7 +531,21 @@ class BaseDisentanglementMetric(BaseTestPlotter):
         return np.clip(bin_indices, 0, num_bins - 1).astype(int)
 
     def _compute_discrete_entropy(self, y: np.ndarray, num_bins: int = 20) -> float:
-        """Computes empirical Shannon entropy H(Y) in nats."""
+        """
+        Compute empirical Shannon entropy ``H(Y)`` in nats.
+
+        Parameters
+        ----------
+        y : numpy.ndarray
+            1D array of observations for variable ``Y``.
+        num_bins : int, default=20
+            Number of discretization bins used to estimate probabilities.
+
+        Returns
+        -------
+        float
+            Empirical Shannon entropy in nats.
+        """
         y_discrete = self._discretize_variable(y, num_bins=num_bins)
         _, counts = np.unique(y_discrete, return_counts=True)
         probs = counts.astype(float) / np.sum(counts)
@@ -310,7 +553,26 @@ class BaseDisentanglementMetric(BaseTestPlotter):
         return float(-np.sum(probs * np.log(probs)))
 
     def _compute_discrete_mutual_info(self, x: np.ndarray, y: np.ndarray, num_bins: int = 20) -> float:
-        """Computes empirical mutual information I(X; Y) between two 1D variables using 2D histogram binning."""
+        """
+        Compute empirical mutual information ``I(X; Y)`` between two 1D variables.
+
+        Uses 2D histogram binning over discretized variables and clamps
+        numerical noise at zero.
+
+        Parameters
+        ----------
+        x : numpy.ndarray
+            1D array of observations for variable ``X``.
+        y : numpy.ndarray
+            1D array of observations for variable ``Y``.
+        num_bins : int, default=20
+            Number of discretization bins along each axis.
+
+        Returns
+        -------
+        float
+            Non-negative empirical mutual information in nats.
+        """
         x_d = self._discretize_variable(x, num_bins=num_bins)
         y_d = self._discretize_variable(y, num_bins=num_bins)
 
@@ -337,7 +599,28 @@ class BaseDisentanglementMetric(BaseTestPlotter):
         num_bins: int = 20,
     ) -> Tuple[np.ndarray, np.ndarray]:
         r"""
-        Computes mutual information matrix I \in R^{D x K} and factor entropy vector H \in R^K.
+        Compute mutual information matrix :math:`I \in \mathbb{R}^{D \times K}`
+        and factor entropy vector :math:`H \in \mathbb{R}^K`.
+
+        Parameters
+        ----------
+        latents : numpy.ndarray
+            2D array of latent representations with shape ``(N, D)``.
+        factors_dict : dict of str to numpy.ndarray
+            Mapping from ``K`` generative factor names to 1D arrays of shape
+            ``(N,)``.
+        num_bins : int, default=20
+            Number of bins used for discretization when computing entropy and
+            mutual information.
+
+        Returns
+        -------
+        mi_matrix : numpy.ndarray
+            2D array of shape ``(D, K)`` where entry ``(d, k)`` is the mutual
+            information between latent dimension ``d`` and factor ``k``.
+        factor_entropies : numpy.ndarray
+            1D array of shape ``(K,)`` containing the empirical entropy of each
+            generative factor.
         """
         factor_names = list(factors_dict.keys())
         num_latents = latents.shape[1]
@@ -356,7 +639,25 @@ class BaseDisentanglementMetric(BaseTestPlotter):
         return mi_matrix, factor_entropies
 
     def _compute_ci(self, values: List[float], confidence_level: float = 0.95) -> Dict[str, float]:
-        """Calculates mean, std, and Student-t confidence interval for a list of metric values."""
+        """
+        Calculate mean, standard deviation, and Student-t confidence interval.
+
+        Falls back to a normal critical value of ``1.96`` if ``scipy.stats`` is
+        unavailable.
+
+        Parameters
+        ----------
+        values : list of float
+            Sequence of scalar metric measurements.
+        confidence_level : float, default=0.95
+            Two-sided confidence level in ``(0, 1)``.
+
+        Returns
+        -------
+        dict of str to float
+            Dictionary with keys ``"mean"``, ``"std"``, ``"ci"`` (half-width),
+            ``"ci_low"``, and ``"ci_high"``.
+        """
         arr = np.asarray(values, dtype=float)
         n = len(arr)
         if n == 0:
@@ -390,7 +691,33 @@ class BaseDisentanglementMetric(BaseTestPlotter):
         factor_names: List[str],
         factor_sample_counts: Dict[str, int],
     ) -> Dict[str, Any]:
-        """Trains multiple classifiers with random seeds and calculates mean and CI."""
+        """
+        Train and evaluate multiple classifiers across independent random seeds.
+
+        Performs repeated train/test splits (stratified when each class has at
+        least two samples), fits a fresh classifier from :meth:`_get_classifier`
+        per seed, and aggregates overall accuracy, per-factor accuracy, and
+        confusion matrices with confidence intervals.
+
+        Parameters
+        ----------
+        X : numpy.ndarray
+            Feature matrix of shape ``(M, F)``.
+        y : numpy.ndarray
+            1D integer label array of shape ``(M,)`` indexing into
+            ``factor_names``.
+        factor_names : list of str
+            Ordered list of all generative factor names.
+        factor_sample_counts : dict of str to int
+            Number of constructed samples available per factor.
+
+        Returns
+        -------
+        dict of str to Any
+            Dictionary containing aggregated evaluation metrics, confidence
+            interval statistics, per-factor statistics, confusion matrix mean
+            and standard deviation, and sample counts.
+        """
         unique_classes = np.unique(y)
         evaluated_factors = [factor_names[c] for c in unique_classes]
 
@@ -473,7 +800,22 @@ class BaseDisentanglementMetric(BaseTestPlotter):
     # Shared Helper Methods: Logging & Visualization
     # -------------------------------------------------------------------------
     def _log_and_save_results(self, results: Dict[str, Any], factor_names: List[str]) -> None:
-        """Logs classification metric results to console, result file, and logger."""
+        """
+        Log classification metric results, persist arrays, and record metrics.
+
+        Writes formatted summary statistics to the results log, saves raw test
+        accuracies and mean confusion matrix as ``.npy`` files in
+        ``self.data_dir``, registers scalar metrics via :meth:`set_metric`, and
+        optionally logs to ``WandbLogger``.
+
+        Parameters
+        ----------
+        results : dict of str to Any
+            Evaluation results dictionary returned by
+            :meth:`_train_and_evaluate`.
+        factor_names : list of str
+            Ordered list of generative factor names.
+        """
         metric_name = type(self).__name__
         test_stats = results["test_accuracy_stats"]
         train_stats = results["train_accuracy_stats"]
@@ -543,7 +885,21 @@ class BaseDisentanglementMetric(BaseTestPlotter):
         accuracy_stats: Dict[str, float],
         num_models: int,
     ) -> None:
-        """Plots and saves the averaged confusion matrix across all trained models."""
+        """
+        Plot and save the averaged confusion matrix across all trained models.
+
+        Parameters
+        ----------
+        cm_mean : numpy.ndarray
+            2D array of shape ``(C, C)`` containing average confusion matrix
+            counts across models.
+        factor_names : list of str
+            Class labels corresponding to rows and columns of ``cm_mean``.
+        accuracy_stats : dict of str to float
+            Accuracy summary dictionary containing ``"mean"`` and ``"ci"``.
+        num_models : int
+            Number of trained models averaged to produce ``cm_mean``.
+        """
         metric_name = type(self).__name__
         n_classes = len(factor_names)
         fig_size = max(5, n_classes * 1.2)
@@ -599,7 +955,37 @@ class BaseDisentanglementMetric(BaseTestPlotter):
         subpath: Optional[str] = None,
         val_format: str = "{:.3f}",
     ) -> None:
-        """Reusable heatmap visualizer for importance, mutual info, or score matrices."""
+        """
+        Render and save an annotated 2D matrix heatmap.
+
+        Reusable visualizer for importance, mutual information, or score
+        matrices.
+
+        Parameters
+        ----------
+        matrix : numpy.ndarray
+            2D numeric array of shape ``(n_rows, n_cols)`` to visualize.
+        row_names : list of str
+            Tick labels for the matrix rows (y-axis).
+        col_names : list of str
+            Tick labels for the matrix columns (x-axis).
+        xlabel : str
+            Label for the x-axis.
+        ylabel : str
+            Label for the y-axis.
+        title : str
+            Title displayed above the heatmap.
+        image_name : str
+            Output image name passed to :meth:`log_image`.
+        cbar_label : str, default=""
+            Label for the colorbar.
+        cmap : str, default="Blues"
+            Matplotlib colormap name.
+        subpath : str, optional
+            Optional subdirectory under the output path for saving the image.
+        val_format : str, default="{:.3f}"
+            Format string used to annotate each cell value.
+        """
         n_rows, n_cols = matrix.shape
         fig_w = max(5.5, n_cols * 1.3)
         fig_h = max(4.5, n_rows * 0.9)

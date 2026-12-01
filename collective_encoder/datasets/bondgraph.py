@@ -235,6 +235,16 @@ class BondGraphDataset(BaseGraphDataset, Dataset):
         return graph
 
     def _calculate_label_indices(self):
+        """
+        Compute atom-index mappings for bonds, angles, and torsions.
+
+        Populates ``self.bond_index``, ``self.angle_index``, and
+        ``self.torsion_index`` from the reference structure ``self.structures[0]``.
+        When structures carry a ``"species_id"`` entry in ``info``, also caches
+        per-species representative structures, bond lists, and internal-coordinate
+        index tuples in ``self.species_structures``, ``self.species_bond_indices``,
+        and ``self.species_label_indices``.
+        """
         atoms = self.structures[0]
         bonds = assemble_bonds(atoms, self.bond_indices)
         edge_index, edge_attr, _, angle_atoms, torsion_atoms = angle_and_torsion_edges(atoms, bonds)

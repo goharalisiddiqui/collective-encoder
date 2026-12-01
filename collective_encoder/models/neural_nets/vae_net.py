@@ -14,6 +14,15 @@ EPSILON = 1e-7
 
 
 class VAE(AEBase):
+    """Variational Autoencoder (VAE) for dense feature representations.
+
+    Uses probabilistic :class:`VariationalNN` encoder and decoder networks that
+    parameterize Gaussian mean and log-variance tensors, trained with a
+    negative log-likelihood reconstruction loss (:class:`CELossNLL`) and a
+    configurable KL divergence regularizer weighted by ``beta``. Optionally
+    incorporates bond-deviation and steric-clash physical losses.
+    """
+
     _IDENTIFIER = "VAE"
     _COMPATIBLE_DATASETS = ["DEFAULT", "DISTANCES", "SOAP", "SOAP_PS"]
     _OPTIONAL_ARGS = AEBase._OPTIONAL_ARGS.copy()
@@ -98,9 +107,24 @@ class VAE(AEBase):
         return z, {"mu_latent": mu_latent, "logvar_latent": logvar_latent, "z_sample": z}
 
     def on_validation_epoch_end(self):
+        """
+        Notify the KL divergence regularizer at the end of each validation epoch.
+
+        PyTorch Lightning lifecycle hook that delegates to
+        ``self.losses['reg_loss'].on_validation_epoch_end(self)`` so adaptive
+        KLD schedulers (such as ``"Auto"``) can update their scheduling state.
+        """
         self.losses['reg_loss'].on_validation_epoch_end(self) # FIXME: Find better way to call this, The KLDScheduler "Auto" need to know when the validation epoch ends
     
     def plot_avg_sigma(self, latent_logvar):
+        """
+        Compute and log the mean latent standard deviation per latent dimension.
+
+        Parameters
+        ----------
+        latent_logvar : numpy.ndarray
+            Array of latent log-variance values of shape ``(N, latent_dim)``.
+        """
         ld_mean = np.mean(np.exp(0.5 * latent_logvar), axis=0)
         lines = ["Avg. Sigma per LD:"] + [f"  LD {i}: {ld_mean[i]}" for i in range(len(ld_mean))]
         self.log_msg("\n".join(lines))
@@ -111,6 +135,19 @@ class VAE(AEBase):
         return latent_mu.detach().cpu().numpy(), latent_logvar.detach().cpu().numpy()
 
     def get_latent_mean(self, data_x):
+        """
+        Return the posterior latent mean array for the given input data.
+
+        Parameters
+        ----------
+        data_x : torch.Tensor
+            Raw input feature tensor.
+
+        Returns
+        -------
+        numpy.ndarray
+            Latent mean array of shape ``(N, latent_dim)`` on CPU.
+        """
         return self.get_latent(data_x)[0]
 
     def get_latent_names(self):
@@ -130,12 +167,14 @@ class VAE(AEBase):
 # ------------------------------------------------------------------
 
 class sVAE(VAE):
+    """Symmetric Variational Autoencoder (sVAE).
+
+    Constructs mirrored encoder and decoder layer layouts from the ``network``
+    configuration argument by setting ``encoder_network = network`` and
+    ``decoder_network = network[:-1][::-1]``.
+    """
+
     _IDENTIFIER = "sVAE"
-    
-    """
-    Symmetric Variational Autoencoder (sVAE) with symmetric encoder and decoder architectures.
-    The encoder and decoder architectures are determined by the provided network
-    """
 
     def __init__(self,
                  args: Dict[str, Any] = None,
@@ -157,12 +196,36 @@ try:
     from metatomic.torch import ModelOutput
 
     class MetatomicModelVAE(torch.nn.Module):
+        """Lightweight inference wrapper exposing a VAE encoder for Metatomic.
+
+        Wraps a variational encoder module together with persistent input
+        normalization buffers (``normIn``, ``Mean``, and ``Range``) and outputs
+        the posterior latent mean tensor.
+        """
+
         def __init__(self, 
                     encoder: torch.nn.Module,
                     normIn: bool = False,
                     dmean: torch.Tensor = torch.zeros(1), 
                     drange: torch.Tensor = torch.ones(1),
                     ):
+            """
+            Initialize the Metatomic VAE inference wrapper.
+
+            Parameters
+            ----------
+            encoder : torch.nn.Module
+                Variational encoder returning a ``(mean, logvar)`` tuple.
+            normIn : bool, optional
+                Whether to normalize inputs before encoding, by default
+                ``False``.
+            dmean : torch.Tensor, optional
+                Feature mean tensor registered as the ``Mean`` buffer, by
+                default ``torch.zeros(1)``.
+            drange : torch.Tensor, optional
+                Feature scale tensor registered as the ``Range`` buffer, by
+                default ``torch.ones(1)``.
+            """
             super().__init__()
             self.encoder = encoder
 
@@ -171,12 +234,33 @@ try:
             self.register_buffer('Range', drange)
         
         def get_metatomic_outputs(self):
+            """
+            Return the Metatomic output specification dictionary.
+
+            Returns
+            -------
+            dict of str to ModelOutput
+                Mapping defining the ``"features"`` per-structure output.
+            """
             return {"features": ModelOutput(quantity="", unit="none", per_atom=False),}
 
         def forward(
             self,
             x: torch.Tensor
         ) -> torch.Tensor:
+            """
+            Optionally normalize the input and return the encoded latent mean.
+
+            Parameters
+            ----------
+            x : torch.Tensor
+                Input feature tensor with batch dimension first.
+
+            Returns
+            -------
+            torch.Tensor
+                Posterior latent mean tensor produced by ``self.encoder``.
+            """
 
             if self.normIn:
                 # TorchScript-compatible broadcasting

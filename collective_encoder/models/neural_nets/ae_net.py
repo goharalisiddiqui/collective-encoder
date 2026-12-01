@@ -5,6 +5,14 @@ from collective_encoder.models.neural_nets.modules.simple_nn import SimpleNN
 
 
 class AE(AEBase):
+    """Standard feed-forward Autoencoder (AE) model.
+
+    Uses :class:`SimpleNN` multilayer perceptrons for both the encoder and
+    decoder networks to map dense feature tensors (such as coordinates,
+    interatomic distances, or SOAP descriptors) into a low-dimensional latent
+    collective-variable space and reconstruct them.
+    """
+
     _IDENTIFIER = "AE"
     _COMPATIBLE_DATASETS = ["DEFAULT", "DISTANCES", "SOAP", "SOAP_PS"]
 
@@ -34,12 +42,14 @@ class AE(AEBase):
 # ------------------------------------------------------------------
 
 class sAE(AE):
+    """Symmetric Autoencoder (sAE) with mirrored encoder and decoder architectures.
+
+    Constructs ``encoder_network`` directly from the required ``network``
+    argument and sets ``decoder_network`` to the reversed hidden-layer list
+    (``network[:-1][::-1]``).
+    """
+
     _IDENTIFIER = "sAE"
-    
-    """
-    Symmetric Autoencoder (sAE) with symmetric encoder and decoder architectures.
-    The encoder and decoder architectures are determined by the provided network
-    """
 
     def __init__(self,
                  args: Dict[str, Any] = None,

@@ -13,7 +13,22 @@ from .base import BaseDataset
 
 
 def _extract_graph_label(graph: Data, label_prefix: str):
-    """Extract label tensor or dictionary of ``y_*`` label tensors from a single PyG Data object."""
+    """
+    Extract label tensor or dictionary of prefixed label tensors from a single PyG ``Data`` object.
+
+    Parameters
+    ----------
+    graph : torch_geometric.data.Data
+        Graph object from which to extract label attributes.
+    label_prefix : str
+        Prefix identifying multi-key label attributes (e.g. ``"y"``).
+
+    Returns
+    -------
+    tuple of (str, Any)
+        A 2-tuple ``(mode, value)`` where ``mode`` is ``"single"`` (with ``graph.y``),
+        ``"dict"`` (mapping matching keys to tensors), or ``"none"`` (with ``None``).
+    """
     if hasattr(graph, "y") and graph.y is not None:
         return ("single", graph.y)
     y_keys = [k for k in graph.keys() if k.startswith(label_prefix)]
@@ -32,6 +47,17 @@ def _graph_to_ipc_dict(graph: Data) -> Dict[str, object]:
     deadlocks ``multiprocessing.Pool`` when returning thousands of graphs.
     Serializing as NumPy arrays transfers raw bytes over the pipe with zero
     shared-memory file descriptors.
+
+    Parameters
+    ----------
+    graph : torch_geometric.data.Data
+        Graph object to serialize.
+
+    Returns
+    -------
+    dict of str to object
+        Dictionary mapping attribute names to detached CPU NumPy arrays (for
+        tensor values) or original Python objects.
     """
     return {
         k: v.detach().cpu().numpy() if isinstance(v, torch.Tensor) else v
@@ -40,7 +66,19 @@ def _graph_to_ipc_dict(graph: Data) -> Dict[str, object]:
 
 
 def _ipc_dict_to_graph(g_dict: Dict[str, object]) -> Data:
-    """Reconstruct a PyG ``Data`` object in the parent process from a NumPy dict."""
+    """
+    Reconstruct a PyG ``Data`` object in the parent process from a NumPy dict.
+
+    Parameters
+    ----------
+    g_dict : dict of str to object
+        Serialized graph dictionary produced by :func:`_graph_to_ipc_dict`.
+
+    Returns
+    -------
+    torch_geometric.data.Data
+        Reconstructed graph with NumPy arrays converted back to ``torch.Tensor``.
+    """
     return Data(
         **{
             k: torch.from_numpy(v) if isinstance(v, np.ndarray) else v
@@ -50,7 +88,22 @@ def _ipc_dict_to_graph(g_dict: Dict[str, object]) -> Data:
 
 
 def _extract_ipc_label(g_dict: Dict[str, object], label_prefix: str):
-    """Extract label entries from an IPC dict as NumPy arrays."""
+    """
+    Extract label entries from an IPC dict as NumPy arrays.
+
+    Parameters
+    ----------
+    g_dict : dict of str to object
+        Serialized graph dictionary produced by :func:`_graph_to_ipc_dict`.
+    label_prefix : str
+        Prefix identifying multi-key label entries.
+
+    Returns
+    -------
+    tuple of (str, Any)
+        A 2-tuple ``(mode, value)`` where ``mode`` is ``"single"``, ``"dict"``,
+        or ``"none"`` with the corresponding extracted label payload.
+    """
     if "y" in g_dict and g_dict["y"] is not None:
         return ("single", g_dict["y"])
     y_keys = [k for k in g_dict.keys() if k.startswith(label_prefix)]
@@ -60,7 +113,20 @@ def _extract_ipc_label(g_dict: Dict[str, object], label_prefix: str):
 
 
 def _restore_label_tensors(lbl_entry):
-    """Convert NumPy arrays in an extracted label entry back to ``torch.Tensor``."""
+    """
+    Convert NumPy arrays in an extracted label entry back to ``torch.Tensor``.
+
+    Parameters
+    ----------
+    lbl_entry : tuple of (str, Any) or None
+        Label entry returned by :func:`_extract_ipc_label`, or ``None``.
+
+    Returns
+    -------
+    tuple of (str, Any) or None
+        Label entry with NumPy arrays converted to :class:`torch.Tensor`,
+        or ``None`` if ``lbl_entry`` is ``None``.
+    """
     if lbl_entry is None:
         return None
     mode, val = lbl_entry
@@ -81,7 +147,27 @@ def _restore_label_tensors(lbl_entry):
 
 
 def _load_graphs_worker(args):
-    """Worker: loads a chunk of precomputed graph .pt files and optionally extracts their labels."""
+    """
+    Worker function that loads a chunk of precomputed graph ``.pt`` files and optionally extracts their labels.
+
+    Parameters
+    ----------
+    args : tuple
+        Six-element tuple ``(worker_id, indices, graphs_dir, label_prefix,
+        extract_labels, verbose)`` where:
+        - ``worker_id`` (int): Worker index for progress bar positioning.
+        - ``indices`` (list of int): Graph indices assigned to this worker.
+        - ``graphs_dir`` (str): Directory containing ``graph_<idx>.pt`` files.
+        - ``label_prefix`` (str): Prefix identifying multi-key label attributes.
+        - ``extract_labels`` (bool): Whether to extract labels alongside each graph.
+        - ``verbose`` (bool): Whether to display the ``tqdm`` progress bar.
+
+    Returns
+    -------
+    list of tuple
+        List of ``(idx, g_dict, lbl)`` tuples containing each graph's index,
+        IPC-safe NumPy dictionary, and extracted label entry (or ``None``).
+    """
     worker_id, indices, graphs_dir, label_prefix, extract_labels, verbose = args
     loaded = []
     for idx in tqdm(
@@ -101,7 +187,22 @@ def _load_graphs_worker(args):
 
 class BaseGraphDataset(BaseDataset, Dataset, ABC):
     """
-    Abstract base class for graph datasets.
+    Abstract base class for PyTorch Geometric graph datasets.
+
+    Combines :class:`BaseDataset` with :class:`torch_geometric.data.Dataset`
+    to support optional on-disk graph precomputation, multiprocessing graph
+    loading, feature shape inspection, and normalization data extraction.
+
+    Parameters
+    ----------
+    args : dict, optional
+        Dictionary of configuration options. Optional keys include:
+        - ``precompute_graphs`` (bool, optional): Whether to precompute and
+          cache graphs on disk during initialization. Defaults to ``True``.
+        - ``parallel`` (bool, optional): Whether to load precomputed graphs in
+          parallel using multiprocessing. Defaults to ``True``.
+    **kwargs : dict
+        Additional keyword arguments forwarded to :class:`BaseDataset`.
     """
 
     _IDENTIFIER = "BASEGRAPH"
@@ -116,6 +217,13 @@ class BaseGraphDataset(BaseDataset, Dataset, ABC):
     _GRAPH_NORM_KEYS = ["x", "edge_attr"]
     
     def _post_init(self):
+        """
+        Finalize graph dataset initialization after subclass setup.
+
+        Triggers graph precomputation when ``self.precompute_graphs`` is enabled,
+        inspects the first graph sample to cache node/edge counts and feature
+        dimensions, and logs summary dataset metadata.
+        """
         if self.precompute_graphs:
             self.log_msg("Precomputing graph representations for all structures...")
             self._precompute_graphs()
@@ -139,6 +247,11 @@ class BaseGraphDataset(BaseDataset, Dataset, ABC):
         """
         Precompute graph representations for all structures in the dataset.
         This method should be implemented by subclasses to define how graphs are computed and saved.
+
+        Raises
+        ------
+        NotImplementedError
+            If not implemented by a subclass.
         """
         raise NotImplementedError("Subclasses must implement _precompute_graphs method")
     
@@ -156,6 +269,11 @@ class BaseGraphDataset(BaseDataset, Dataset, ABC):
         -------
         Data
             The computed graph representation as a PyG Data object.
+
+        Raises
+        ------
+        NotImplementedError
+            If not implemented by a subclass.
         """
         raise NotImplementedError("Subclasses must implement _compute_graph method")
 
@@ -168,9 +286,30 @@ class BaseGraphDataset(BaseDataset, Dataset, ABC):
         return graph
     
     def len(self) -> int: # for PyG Dataset compatibility
+        """
+        Return the number of graphs in the dataset for PyG ``Dataset`` compatibility.
+
+        Returns
+        -------
+        int
+            Total number of graphs in the dataset.
+        """
         return self.__len__()
 
     def get(self, idx: int) -> Data:  # for PyG Dataset compatibility
+        """
+        Retrieve the graph at the specified index for PyG ``Dataset`` compatibility.
+
+        Parameters
+        ----------
+        idx : int
+            Index of the graph to retrieve.
+
+        Returns
+        -------
+        torch_geometric.data.Data
+            Graph object at index ``idx``.
+        """
         return self.__getitem__(idx)
 
     def get_datapoint_shape(self) -> Dict[str, Tuple]:
@@ -192,18 +331,50 @@ class BaseGraphDataset(BaseDataset, Dataset, ABC):
 
     @property
     def num_nodes(self) -> int:
+        """
+        Number of nodes per graph in the dataset.
+
+        Returns
+        -------
+        int
+            Node count derived from the first graph sample.
+        """
         return self._num_nodes
     
     @property
     def num_node_features(self) -> int:
+        """
+        Number of features per node in the dataset.
+
+        Returns
+        -------
+        int
+            Node feature dimension derived from the first graph sample.
+        """
         return self._num_node_feat
 
     @property
     def num_edges(self) -> int:
+        """
+        Number of edges per graph in the dataset.
+
+        Returns
+        -------
+        int
+            Edge count derived from the first graph sample.
+        """
         return self._num_edges
     
     @property
     def num_edge_features(self) -> int:
+        """
+        Number of features per edge in the dataset.
+
+        Returns
+        -------
+        int
+            Edge feature dimension derived from the first graph sample.
+        """
         return self._num_edge_feat
 
     def _load_all_graphs(self, extract_labels: bool = False):

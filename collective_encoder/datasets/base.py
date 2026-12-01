@@ -40,6 +40,12 @@ class BaseDataset(CEModule, ABC):
             Configuration dictionary (not used in this dataset).
         datareader : BaseDataReader
             Data reader instance (to inject information into dataset args).
+
+        Returns
+        -------
+        tuple of (type, dict, type)
+            A 3-tuple ``(dataset_cls, dataset_args, dataloader_cls)`` containing
+            the dataset class, prepared dataset arguments, and DataLoader class.
         """
         return cls, dataset_args, DataLoader
         
@@ -48,6 +54,16 @@ class BaseDataset(CEModule, ABC):
                  args: Dict[str, Union[float, int, str]] = None,
                  **kwargs,
                  ):
+        """
+        Initialize the base dataset and set the default tensor precision.
+
+        Parameters
+        ----------
+        args : dict, optional
+            Dictionary of configuration options forwarded to :class:`CEModule`.
+        **kwargs : dict
+            Additional keyword arguments forwarded to :class:`CEModule`.
+        """
         super().__init__(args, **kwargs)
         self.dtype = TENSOR_PRECISION
 
@@ -74,6 +90,13 @@ class BaseDataset(CEModule, ABC):
         -------
         list of torch.Tensor
             Per-sample label tensors of length ``n_samples``.
+
+        Raises
+        ------
+        ValueError
+            If a dictionary label entry's leading dimension does not match ``n_samples``.
+        AssertionError
+            If a non-dictionary ``labels`` sequence does not have length ``n_samples``.
         """
         if isinstance(labels, dict):
             if len(labels) == 0:
@@ -113,6 +136,11 @@ class BaseDataset(CEModule, ABC):
         -------
         int
             Total number of samples.
+
+        Raises
+        ------
+        NotImplementedError
+            If not implemented by a subclass.
         """
         raise NotImplementedError("Subclasses must implement __len__ method")
     
@@ -130,6 +158,11 @@ class BaseDataset(CEModule, ABC):
         -------
         Any
             The processed data sample (often a tuple of features and labels).
+
+        Raises
+        ------
+        NotImplementedError
+            If not implemented by a subclass.
         """
         raise NotImplementedError("Subclasses must implement __getitem__ method")
     
@@ -142,6 +175,11 @@ class BaseDataset(CEModule, ABC):
         -------
         numpy.ndarray
             Data to be normalized.
+
+        Raises
+        ------
+        NotImplementedError
+            If not implemented by a subclass.
         """
         raise NotImplementedError("Subclasses must implement get_norm_data method")
     
@@ -154,6 +192,11 @@ class BaseDataset(CEModule, ABC):
         -------
         tuple
             The shape of the extracted features.
+
+        Raises
+        ------
+        NotImplementedError
+            If not implemented by a subclass.
         """
         raise NotImplementedError("Subclasses must implement get_datapoint_shape method")
     
@@ -165,7 +208,12 @@ class BaseDataset(CEModule, ABC):
         Returns
         -------
         tuple
-            Tuple of (distances_array, labels_array).
+            Tuple of ``(features, labels)``.
+
+        Raises
+        ------
+        NotImplementedError
+            If not implemented by a subclass.
         """
         raise NotImplementedError("Subclasses must implement get_data method")
 

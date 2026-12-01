@@ -24,6 +24,16 @@ class CELossBase(torch.nn.Module, CEModule, ABC):
     def __init__(self, 
                 args: Dict[str, Any] = None, 
                 **kwargs) -> None:
+        """
+        Initialize the loss module and its parent classes.
+
+        Parameters
+        ----------
+        args : dict of str to Any, optional
+            Dictionary of configuration options for ``CEModule``.
+        **kwargs
+            Additional keyword arguments forwarded to ``CEModule.__init__``.
+        """
         
         torch.nn.Module.__init__(self)
         CEModule.__init__(self, args=args, **kwargs)

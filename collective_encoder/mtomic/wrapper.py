@@ -24,6 +24,20 @@ class MetatomicCV(torch.nn.Module):
     def __init__(self, 
                  dataprocessor: torch.nn.Module,
                  model: torch.nn.Module):
+        """
+        Initialize the Metatomic collective variable wrapper.
+
+        Switches ``model`` to evaluation mode and enables its ``metaD`` flag
+        when present so inference returns collective variables directly.
+
+        Parameters
+        ----------
+        dataprocessor : torch.nn.Module
+            Data preprocessing module that converts Metatomic ``System``
+            objects into the tensor representation expected by ``model``.
+        model : torch.nn.Module
+            Trained collective variable model (e.g., encoder) to evaluate.
+        """
         super().__init__()
         self.dataprocessor = dataprocessor
         self.model = model.eval()

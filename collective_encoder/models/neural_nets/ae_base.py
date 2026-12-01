@@ -10,6 +10,17 @@ from collective_encoder.models.neural_nets.base import CENetBase
 
 
 class AEBase(CENetBase, ABC):
+    """Base class for dense-tensor autoencoder architectures (VAE, AE, DVAE, EDVAE).
+
+    Handles dense-tensor normalization, reparametrization, the generic training
+    step, and metric/plotter dispatch. Graph-based networks use
+    ``BondGraphEncoderDecoder`` instead.
+
+    Subclasses must implement ``init_network()``, ``encoder(x)``, and
+    ``decoder(z)``; they call ``save_hyperparameters()`` before
+    ``super().__init__()``.
+    """
+
     _REQUIRED_ARGS = ['encoder_network', 'decoder_network', 
                       'datapoint_shape', 'dataset_type']
     _OPTIONAL_ARGS = CENetBase._OPTIONAL_ARGS.copy()
@@ -19,16 +30,7 @@ class AEBase(CENetBase, ABC):
         'activation_args': None,  # Arguments for the activation function
     })
     _COMPATIBLE_DATASETS = []
-    
-    """Base class for dense-tensor autoencoder architectures (VAE, AE, DVAE, EDVAE).
 
-    Handles dense-tensor normalization, reparametrization, the generic training
-    step, and metric/plotter dispatch. Graph-based networks use
-    ``BondGraphEncoderDecoder`` instead.
-
-    Subclasses must implement ``encoder(x)`` and ``decoder(z)``; they call
-    ``save_hyperparameters()`` before ``super().__init__()``.
-    """
     @staticmethod
     def extract_args_from_datamodule(datamodule, args) -> dict:
         args['datapoint_shape'] = datamodule.get_datapoint_shape()
@@ -39,6 +41,29 @@ class AEBase(CENetBase, ABC):
                 args: Dict[str, Any] = None,
                 **kwargs
                 ):
+        """
+        Initialize the dense-tensor autoencoder base model and build layer dimensions.
+
+        Validates ``dataset_type`` against ``_COMPATIBLE_DATASETS``, prepends
+        the input feature dimension to ``encoder_network``, derives
+        ``self.latent_dim``, wraps ``decoder_network`` with the latent and
+        output dimensions, and invokes :meth:`init_network`.
+
+        Parameters
+        ----------
+        args : dict of str to Any, optional
+            Model configuration dictionary. Required keys are
+            ``encoder_network``, ``decoder_network``, ``datapoint_shape``, and
+            ``dataset_type``; optional keys include ``batch_norm``,
+            ``activation``, and ``activation_args``.
+        **kwargs
+            Additional runtime keyword arguments forwarded to :class:`CENetBase`.
+
+        Raises
+        ------
+        AssertionError
+            If ``self.dataset_type`` is not listed in ``self._COMPATIBLE_DATASETS``.
+        """
         super().__init__(args=args, **kwargs)
         self.metatomic_model_cls = MetatomicModelAE
         
@@ -62,8 +87,13 @@ class AEBase(CENetBase, ABC):
     
     @abstractmethod
     def init_network(self):
-        """Initialize the encoder and decoder networks. Called by __init__() after
-        processing hyperparameters. Subclasses must implement this method."""
+        """
+        Initialize the encoder and decoder network modules.
+
+        Called by ``__init__()`` after resolving input, latent, and output
+        layer dimensions. Subclasses must implement this method to construct
+        their network architecture.
+        """
         pass
 
     # ------------------------------------------------------------------
@@ -95,11 +125,47 @@ class AEBase(CENetBase, ABC):
     # ------------------------------------------------------------------
 
     def reparametrize(self, mu: torch.Tensor, logvar: torch.Tensor) -> torch.Tensor:
+        """
+        Sample a latent vector using the diagonal Gaussian reparametrization trick.
+
+        Computes ``mu + eps * exp(0.5 * logvar)`` with ``eps ~ N(0, I)``.
+
+        Parameters
+        ----------
+        mu : torch.Tensor
+            Mean tensor of the approximate posterior distribution.
+        logvar : torch.Tensor
+            Log-variance tensor of the approximate posterior distribution, with
+            the same shape as ``mu``.
+
+        Returns
+        -------
+        torch.Tensor
+            Reparametrized latent sample tensor with the same shape as ``mu``.
+        """
         std = torch.exp(0.5 * logvar)
         eps = torch.randn_like(std)
         return mu + eps * std
 
     def reparametrize_multivariate(self, mu: torch.Tensor, logvar: torch.Tensor) -> torch.Tensor:
+        """
+        Sample a latent vector using a standard multivariate normal distribution.
+
+        Draws noise from ``MultivariateNormal(0, I)`` via ``rsample`` and scales
+        and shifts it by ``exp(0.5 * logvar)`` and ``mu``.
+
+        Parameters
+        ----------
+        mu : torch.Tensor
+            Mean tensor of shape ``(..., latent_dim)``.
+        logvar : torch.Tensor
+            Log-variance tensor with the same shape as ``mu``.
+
+        Returns
+        -------
+        torch.Tensor
+            Reparametrized latent sample tensor with the same shape as ``mu``.
+        """
         std = torch.exp(0.5 * logvar)
         dist = torch.distributions.MultivariateNormal(
             torch.zeros(mu.shape[1], dtype=mu.dtype, device=mu.device), 
@@ -115,6 +181,22 @@ class AEBase(CENetBase, ABC):
     def get_metad_output(self,
                         latent: Union[torch.Tensor, Tuple[torch.Tensor, torch.Tensor]],
                         meta: Dict[str, torch.Tensor]) -> torch.Tensor:
+        """
+        Extract the collective-variable tensor exported for metadynamics.
+
+        Parameters
+        ----------
+        latent : torch.Tensor or tuple of (torch.Tensor, torch.Tensor)
+            Latent representation returned by the encoder (e.g., a tensor or a
+            ``(mu, logvar)`` tuple for variational models).
+        meta : dict of str to torch.Tensor
+            Auxiliary metadata dictionary from the forward pass.
+
+        Returns
+        -------
+        torch.Tensor
+            Collective-variable tensor to use in metadynamics simulations.
+        """
         return latent
 
     # ------------------------------------------------------------------
@@ -122,22 +204,83 @@ class AEBase(CENetBase, ABC):
     # ------------------------------------------------------------------
 
     def get_latent_names(self) -> str:
+        """
+        Return the default name prefix for latent variables.
+
+        Returns
+        -------
+        str
+            Name prefix string (``"latent"``).
+        """
         return "latent"
 
     def export_latent(self, latent: torch.Tensor, labels: torch.Tensor = None) -> None:
+        """
+        Export latent representations and optional labels to disk.
+
+        Parameters
+        ----------
+        latent : torch.Tensor
+            Latent representation tensor to export.
+        labels : torch.Tensor, optional
+            Optional target labels aligned with ``latent``.
+
+        Raises
+        ------
+        NotImplementedError
+            Always raised by the base class unless overridden by a subclass.
+        """
         raise NotImplementedError("export_latent() not implemented for this model")
 
     def get_metatomic_model(self):
+        """
+        Construct and return a Metatomic-compatible wrapper around this model.
+
+        Returns
+        -------
+        torch.nn.Module
+            Metatomic-exportable model wrapper.
+
+        Raises
+        ------
+        NotImplementedError
+            Always raised by the base class unless overridden by a subclass.
+        """
         raise NotImplementedError("get_metatomic_model() not implemented for this model")
 
 
 class MetatomicModelAE(torch.nn.Module):
+    """Lightweight inference wrapper exposing an autoencoder encoder for Metatomic.
+
+    Wraps an encoder module together with persistent input normalization
+    buffers (``normIn``, ``Mean``, and ``Range``) so that raw feature tensors
+    can be normalized and encoded directly into latent means.
+    """
+
     def __init__(self,
                 encoder: torch.nn.Module,
                 normIn: bool = False,
                 dmean: torch.Tensor = torch.zeros(1),
                 drange: torch.Tensor = torch.ones(1),
                 ):
+        """
+        Initialize the Metatomic autoencoder inference wrapper.
+
+        Parameters
+        ----------
+        encoder : torch.nn.Module
+            Encoder module returning ``((mean, logvar), meta)`` for a normalized
+            input tensor.
+        normIn : bool, optional
+            Whether to normalize inputs before invoking ``encoder``, by default
+            ``False``.
+        dmean : torch.Tensor, optional
+            Feature mean tensor registered as the ``Mean`` buffer, by default
+            ``torch.zeros(1)``.
+        drange : torch.Tensor, optional
+            Feature scale tensor registered as the ``Range`` buffer, by default
+            ``torch.ones(1)``.
+        """
         super().__init__()
         self.encoder = encoder
 
@@ -146,6 +289,19 @@ class MetatomicModelAE(torch.nn.Module):
         self.register_buffer('Range', drange)
 
     def normalize(self, x: torch.Tensor):
+        """
+        Normalize an input feature tensor using the stored ``Mean`` and ``Range`` buffers.
+
+        Parameters
+        ----------
+        x : torch.Tensor
+            Input feature tensor with batch dimension first.
+
+        Returns
+        -------
+        torch.Tensor
+            Normalized tensor, or ``x`` unchanged if ``self.normIn`` is ``False``.
+        """
         if not self.normIn:
             return x
         mean_expanded = self.Mean.view(1, *(x.shape[1:])).expand(x.shape)
@@ -153,6 +309,19 @@ class MetatomicModelAE(torch.nn.Module):
         return (x - mean_expanded) / range_expanded
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """
+        Normalize the input and return the encoded latent mean tensor.
+
+        Parameters
+        ----------
+        x : torch.Tensor
+            Raw input feature tensor.
+
+        Returns
+        -------
+        torch.Tensor
+            Latent mean tensor produced by ``self.encoder``.
+        """
         x = self.normalize(x)
         latent, _ = self.encoder(x)
         mean, logvar = latent

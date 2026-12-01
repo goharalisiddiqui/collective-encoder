@@ -5,22 +5,28 @@ from collective_encoder.common.plotter import BasePlotter
 
 class BaseDataAnalyser(BasePlotter, ABC):
     """
-    Base class for data analysers.
-    Used to perform data analysis on datasets and write plots or other analysis results to disk.
-    
-    Subclasses should implement the `write_data` method to handle specific data analysis tasks.
-    
+    Abstract base class for data analysers.
+
+    Used to perform data analysis on datasets during DataModule preparation and
+    write plots or other analysis results to disk. Subclasses must define
+    ``_COMPATIBLE_DATASET_TYPES`` and implement :meth:`write_data`.
+
     Parameters
     ----------
     args : dict, optional
-        Configuration dictionary containing options like:
-        - ``input_chunk_length`` (int): Length of the input window in
-          sequence models; used to colour-code time-series by split.
-        - ``output_chunk_length`` (int): Length of the prediction window.
-        - ``n_seq_per_sample`` (int): Number of output sequences per
-          input sample (default: ``1``).
-    kwargs : dict
-        Forwarded to :class:`~collective_encoder.common.module.CEModule`.
+        Configuration dictionary containing required keys:
+        - ``datamodule_args`` (dict): Configuration dictionary of the parent
+          DataModule (must include ``dataset_type``).
+        - ``datamodule_labels_list`` (list of str): List of label names produced
+          by the DataModule.
+        And optional keys (in addition to :class:`BasePlotter` options):
+        - ``data_selection`` (dict, optional): Selection mapping for dataset
+          features. Defaults to ``None``.
+        - ``labels_selection`` (dict, optional): Selection mapping for labels.
+          Defaults to ``None``.
+    **kwargs : dict
+        Additional keyword arguments forwarded to :class:`BasePlotter` and
+        :class:`~collective_encoder.common.module.CEModule`.
     """
     _IDENTIFIER = "BASE_DATA_ANALYSER"
     _REQUIRED_ARGS = BasePlotter._REQUIRED_ARGS + [
@@ -38,6 +44,22 @@ class BaseDataAnalyser(BasePlotter, ABC):
     def __init__(self,
                  args: dict = None,
                  **kwargs):
+        """
+        Initialize the data analyser and verify dataset type compatibility.
+
+        Parameters
+        ----------
+        args : dict, optional
+            Configuration dictionary validated by :class:`BasePlotter`.
+        **kwargs : dict
+            Additional keyword arguments forwarded to :class:`BasePlotter`.
+
+        Raises
+        ------
+        ValueError
+            If ``datamodule_args['dataset_type']`` is not in
+            ``self._COMPATIBLE_DATASET_TYPES``.
+        """
         super().__init__(args=args, **kwargs)
         
         ds_type = self.datamodule_args.get('dataset_type', None)

@@ -7,6 +7,14 @@ from collective_encoder.models.neural_nets.vae_net import VAE
 
 
 class DVAE(VAE):
+    """Deterministic-decoder Variational Autoencoder (DVAE).
+
+    Combines a variational :class:`VariationalNN` encoder with a deterministic
+    :class:`SimpleNN` decoder and replaces the NLL reconstruction loss with an
+    MSE reconstruction loss (:class:`CELossMSE`) while retaining the KL
+    divergence regularization from :class:`VAE`.
+    """
+
     _IDENTIFIER = "DVAE"
 
     def __init__(self, args = None, **kwargs):
@@ -32,12 +40,14 @@ class DVAE(VAE):
 # ------------------------------------------------------------------
 
 class sDVAE(DVAE):
+    """Symmetric Deterministic Variational Autoencoder (sDVAE).
+
+    Constructs mirrored encoder and decoder layer layouts from the ``network``
+    configuration argument by setting ``encoder_network = network`` and
+    ``decoder_network = network[:-1][::-1]``.
+    """
+
     _IDENTIFIER = "sDVAE"
-    
-    """
-    Symmetric Deterministic Variational Autoencoder (sDVAE) with symmetric encoder and decoder architectures.
-    The encoder and decoder architectures are determined by the provided network
-    """
 
     def __init__(self,
                  args: Dict[str, Any] = None,

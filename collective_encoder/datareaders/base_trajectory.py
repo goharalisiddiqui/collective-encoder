@@ -67,11 +67,33 @@ def collate_frame_label_dicts(
 
 
 def _read_and_label(args):
-    """Worker function: reads a chunk of frame sequences from a copied Universe.
+    """
+    Worker function that reads a chunk of frame sequences from a copied Universe.
 
     Receives a pre-copied Universe (picklable MemoryReader), re-applies trajectory
-    transforms and creates a fresh labeler so no shared state is needed.
-    Takes a single packed tuple so it is compatible with pool.imap.
+    transforms and reinitializes the labeler so no shared state is needed.
+    Takes a single packed tuple so it is compatible with ``pool.imap`` / ``pool.map``.
+
+    Parameters
+    ----------
+    args : tuple
+        Seven-element tuple ``(worker_id, u_copy, selection, atns, at_elements,
+        seqs, labeler)`` where:
+        - ``worker_id`` (int): Worker index (0 enables progress bar and verbose logs).
+        - ``u_copy`` (MDAnalysis.Universe): Independent copy of the universe.
+        - ``selection`` (str): MDAnalysis atom selection string.
+        - ``atns`` (list of int): Atomic numbers for the selected atoms.
+        - ``at_elements`` (list of str): Element symbols for the selected atoms.
+        - ``seqs`` (list of int): Frame indices assigned to this worker.
+        - ``labeler`` (BaseLabeler): Labeler instance to reinitialize and evaluate.
+
+    Returns
+    -------
+    tuple
+        Three-element tuple ``(mol_traj, labels, failed_indices)`` containing:
+        - ``mol_traj`` (list of ase.Atoms): Extracted molecular structures.
+        - ``labels`` (list): Per-frame label outputs returned by ``labeler.compute``.
+        - ``failed_indices`` (list of int): Frame indices skipped due to ``OSError``.
     """
     worker_id, u_copy, selection, atns, at_elements, seqs, labeler = args
 
@@ -139,6 +161,20 @@ class TrajectoryReaderBase(BaseDataReader, ABC):
     Provides common MDAnalysis functionality for selecting atoms,
     unwrapping trajectories, and extracting topological data (elements,
     atomic numbers, bonds) for downstream models.
+
+    Parameters
+    ----------
+    args : dict, optional
+        Dictionary of configuration options. Optional keys include those from
+        :class:`BaseDataReader` as well as:
+        - ``selection`` (str, optional): MDAnalysis atom selection string.
+          Defaults to ``"all"``.
+        - ``type_to_elements`` (dict, optional): Mapping from atom types to
+          element symbols used when element metadata is absent.
+        - ``parallel`` (bool, optional): Whether to read frames in parallel
+          using multiprocessing. Defaults to ``True``.
+    **kwargs : dict
+        Additional keyword arguments forwarded to :class:`BaseDataReader`.
     """
     _COMPATIBLE_LABELERS  = BaseDataReader._COMPATIBLE_LABELERS + [
         "COORDINATION",
@@ -157,6 +193,16 @@ class TrajectoryReaderBase(BaseDataReader, ABC):
     }
 
     def __init__(self, args: Dict[str, Any] = None, **kwargs):
+        """
+        Initialize the trajectory reader and set MDAnalysis logging to WARNING.
+
+        Parameters
+        ----------
+        args : dict, optional
+            Configuration dictionary forwarded to :class:`BaseDataReader`.
+        **kwargs : dict
+            Additional keyword arguments forwarded to :class:`BaseDataReader`.
+        """
         logging.getLogger("MDAnalysis").setLevel(logging.WARNING)
         super().__init__(args=args, **kwargs)
 
@@ -177,9 +223,23 @@ class TrajectoryReaderBase(BaseDataReader, ABC):
         labeler_args: Optional[Dict[str, Any]],
     ) -> Dict[str, Any]:
         """
-        Propagate ``self.selection`` to labelers that accept ``selection`` (such as
-        ``TOPOLOGY``) when not explicitly provided in ``labeler_args``, including
-        child labelers inside ``CONCAT``.
+        Propagate ``self.selection`` to labelers that accept ``selection``.
+
+        Injects ``self.selection`` into ``labeler_args`` when the target labeler
+        declares ``selection`` in ``_OPTIONAL_ARGS`` and no explicit selection
+        was provided, recursively handling child labelers inside ``CONCAT``.
+
+        Parameters
+        ----------
+        labeler_type : str
+            Registered identifier of the labeler.
+        labeler_args : dict, optional
+            Configuration dictionary for the labeler.
+
+        Returns
+        -------
+        dict
+            Copy of ``labeler_args`` with ``selection`` populated where applicable.
         """
         resolved_args = dict(labeler_args or {})
         labeler_cls = get_module("datalabelers", labeler_type)
@@ -219,7 +279,22 @@ class TrajectoryReaderBase(BaseDataReader, ABC):
                           labeler_type: str,
                           labeler_args: dict) -> BaseLabeler:
         """
-        Instantiate the labeler for this trajectory reader.
+        Instantiate the labeler for this trajectory reader using ``self.u``.
+
+        Injects ``self.selection`` into compatible labeler arguments before
+        constructing the labeler instance with the reader's MDAnalysis universe.
+
+        Parameters
+        ----------
+        labeler_type : str
+            Registered identifier of the labeler to instantiate.
+        labeler_args : dict
+            Configuration arguments for the labeler.
+
+        Returns
+        -------
+        BaseLabeler
+            Initialized labeler bound to ``self.u``.
         """
         labeler_cls = get_module("datalabelers", labeler_type)
         resolved_args = self._inject_selection_into_labeler_args(
@@ -247,10 +322,10 @@ class TrajectoryReaderBase(BaseDataReader, ABC):
         Returns
         -------
         tuple
-            A tuple containing:
-            - Tuple of lists of `ase.Atoms` (one list per split).
-            - Tuple of lists of labels (one list per split).
-            - Tuple of lists of failed frame indices (one list per split).
+            A 2-tuple ``(trajs, labels)`` containing:
+            - ``trajs`` (tuple of list of ase.Atoms): One list of structures per split.
+            - ``labels`` (tuple): Per-split labels (each a collated dict of
+              ``torch.Tensor`` or post-processed label collection).
         """
         labeler = self.initialize_labeler(
             labeler_type=labeler_type,
@@ -368,7 +443,12 @@ class TrajectoryReaderBase(BaseDataReader, ABC):
 
     def get_total_frames(self) -> int:
         """
-        Get the total number of frames considering processor adjustments.
+        Get the total number of raw frames in the loaded MDAnalysis trajectory.
+
+        Returns
+        -------
+        int
+            Total number of frames in ``self.u.trajectory``.
         """
         total = len(self.u.trajectory)
         return total
@@ -479,7 +559,14 @@ class TrajectoryReaderBase(BaseDataReader, ABC):
     def _extract_elements(self):
         """
         Extract atomic elements from the MDAnalysis atom group.
-        Falls back to `type_to_elements` if MDAnalysis cannot deduce them.
+
+        Falls back to ``self.type_to_elements`` if MDAnalysis cannot deduce them.
+
+        Raises
+        ------
+        ValueError
+            If atom elements are missing from the trajectory and
+            ``self.type_to_elements`` is ``None``.
         """
         try:
             at_elements = [at.element for at in self.mol]

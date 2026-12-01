@@ -40,6 +40,40 @@ class FastICAModule(nn.Module):
         random_state: Optional[int] = 42,
         dtype: torch.dtype = TENSOR_PRECISION,
     ) -> None:
+        """
+        Initialize the FastICA PyTorch module and register persistent buffers.
+
+        Parameters
+        ----------
+        input_dim : int
+            Number of input features (data dimension ``D``).
+        latent_dim : int
+            Number of independent components to extract (latent dimension ``K``).
+        fun : str, optional
+            Contrast non-linearity used in the fixed-point update. Supported
+            values are ``"logcosh"``, ``"exp"``, and ``"cube"``, by default
+            ``"logcosh"``.
+        max_iter : int, optional
+            Maximum number of parallel fixed-point iterations, by default ``200``.
+        tol : float, optional
+            Convergence tolerance on the maximum deviation of diagonal inner
+            products from unity, by default ``1e-4``.
+        whiten : bool, optional
+            Whether to whiten centered inputs via SVD prior to fixed-point
+            iteration, by default ``True``.
+        random_state : int, optional
+            Seed for initializing the random orthogonal unmixing matrix, by
+            default ``42``.
+        dtype : torch.dtype, optional
+            Floating-point precision for internal computations and buffers, by
+            default ``TENSOR_PRECISION``.
+
+        Raises
+        ------
+        ValueError
+            If ``latent_dim`` exceeds ``input_dim`` or if ``fun`` is not one of
+            ``"logcosh"``, ``"exp"``, or ``"cube"``.
+        """
         super().__init__()
         self.input_dim = int(input_dim)
         self.latent_dim = int(latent_dim)
@@ -73,7 +107,24 @@ class FastICAModule(nn.Module):
         )
 
     def _g(self, u: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
-        """Evaluates contrast non-linearity g(u) and its derivative g'(u)."""
+        """
+        Evaluate the contrast non-linearity ``g(u)`` and its derivative ``g'(u)``.
+
+        Parameters
+        ----------
+        u : torch.Tensor
+            Projected whitened data tensor of shape ``(N, latent_dim)``.
+
+        Returns
+        -------
+        tuple of (torch.Tensor, torch.Tensor)
+            Pair ``(g, g_prime)`` with the same shape as ``u``.
+
+        Raises
+        ------
+        ValueError
+            If ``self.fun`` is not a supported contrast function.
+        """
         if self.fun == "logcosh":
             g = torch.tanh(u)
             g_prime = 1.0 - g**2
@@ -89,10 +140,25 @@ class FastICAModule(nn.Module):
         return g, g_prime
 
     def fit(self, X: torch.Tensor) -> "FastICAModule":
-        """Fits FastICA on dataset tensor X (N, D).
+        """
+        Fit FastICA on the dataset tensor ``X`` via centering, whitening, and fixed-point iteration.
 
-        Args:
-            X: Input data tensor of shape (N, D).
+        Parameters
+        ----------
+        X : torch.Tensor
+            Input data tensor of shape ``(N, D)``.
+
+        Returns
+        -------
+        FastICAModule
+            Fitted ``FastICAModule`` instance (``self``).
+
+        Raises
+        ------
+        ValueError
+            If ``X`` is not 2D, its feature dimension does not match
+            ``input_dim``, or the number of samples is smaller than
+            ``latent_dim``.
         """
         if X.ndim != 2:
             raise ValueError(f"Expected 2D input tensor (N, D), got shape {X.shape}")
@@ -192,13 +258,23 @@ class FastICAModule(nn.Module):
         return self
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """Projects input data x into independent component latent space.
+        """
+        Project input data ``x`` into the independent component latent space.
 
-        Args:
-            x: Input tensor of shape (..., input_dim).
+        Parameters
+        ----------
+        x : torch.Tensor
+            Input tensor of shape ``(..., input_dim)``.
 
-        Returns:
-            Latent independent components tensor of shape (..., latent_dim).
+        Returns
+        -------
+        torch.Tensor
+            Latent independent components tensor of shape ``(..., latent_dim)``.
+
+        Raises
+        ------
+        RuntimeError
+            If the module has not been fitted prior to calling ``forward``.
         """
         if not self.is_fitted:
             raise RuntimeError(
@@ -209,13 +285,23 @@ class FastICAModule(nn.Module):
         return torch.matmul(x_c, self.unmixing_matrix)
 
     def inverse(self, z: torch.Tensor) -> torch.Tensor:
-        """Reconstructs data from latent independent components.
+        """
+        Reconstruct input data from latent independent components.
 
-        Args:
-            z: Latent tensor of shape (..., latent_dim).
+        Parameters
+        ----------
+        z : torch.Tensor
+            Latent tensor of shape ``(..., latent_dim)``.
 
-        Returns:
-            Reconstructed data tensor of shape (..., input_dim).
+        Returns
+        -------
+        torch.Tensor
+            Reconstructed data tensor of shape ``(..., input_dim)``.
+
+        Raises
+        ------
+        RuntimeError
+            If the module has not been fitted prior to calling ``inverse``.
         """
         if not self.is_fitted:
             raise RuntimeError(

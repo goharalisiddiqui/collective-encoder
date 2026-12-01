@@ -1,42 +1,67 @@
+import logging
 import os
+from typing import Optional
 import yaml
 
 import torch
 
 import collective_encoder.ce_run_base as crb
 
+_log = logging.getLogger(__name__)
+
 _SETTINGS = {
     'module': 'dmod',
 }
 
-def prepare_dmod():
-    """
-    Prepare the datamodule for training a collective encoder model based on the provided configuration.
 
-    This script initializes the dataset extraction process and saves the fully loaded
-    datamodule state to disk (along with the config). This allows the training script
-    to quickly load the prepared dataset without regenerating the features from scratch.
+def prepare_dmod(config_path: Optional[str] = None, debug: bool = False) -> None:
     """
+    Prepare a new datamodule or run external data analysers on a previously saved datamodule.
 
-    config, metargs = crb._prepare(_SETTINGS)
+    When ``load_datamodule`` is omitted from the configuration, this function builds
+    a new datamodule, optionally runs top-level ``data_analysers``, and serializes
+    the prepared datamodule to ``datamodule.pth`` alongside ``config.yaml``.
+    When ``load_datamodule`` is specified, it loads the saved datamodule, runs any
+    configured top-level ``data_analysers`` writing results into the current run
+    directory, and saves ``config.yaml`` without re-saving ``datamodule.pth``.
+
+    Parameters
+    ----------
+    config_path : str, optional
+        Path to the YAML configuration file. When ``None``, parsed from CLI arguments.
+    debug : bool, default False
+        Whether to enable debug mode overrides.
+    """
+    config, metargs = crb._prepare(_SETTINGS, config_path=config_path, debug=debug)
     dm = crb.load_datamodule(config, metargs)
     run_dir = metargs['run_dir']
-    
+    is_loaded = config.get('load_datamodule') is not None
+    ext_analysers = config.get('data_analysers')
+
     ##################################
-    # Saving datamodule and config
+    # External analysis and saving
     ##################################
-    if 'data_analysers' in config:
-        dm.ext_analyse_data(data_analysers=config['data_analysers'])
-    else:
+    if ext_analysers:
+        dm.ext_analyse_data(data_analysers=ext_analysers, metargs=metargs)
+
+    if not is_loaded:
         torch.save(dm, os.path.join(run_dir, "datamodule.pth"))
-        yaml.dump({**config, **metargs}, open(os.path.join(run_dir, "config.yaml"), 'w'))
+    elif not ext_analysers:
+        _log.warning(
+            "load_datamodule was specified without 'data_analysers'; "
+            "no analysis was executed and datamodule.pth was not re-saved."
+        )
+
+    with open(os.path.join(run_dir, "config.yaml"), 'w') as f:
+        yaml.dump({**config, **metargs}, f)
 
 
-def main():
+def main() -> None:
     """
-    Main entry point for preparing the datamodule.
+    Main entry point for preparing or analysing a datamodule.
     """
     prepare_dmod()
+
 
 if __name__ == "__main__":
     main()

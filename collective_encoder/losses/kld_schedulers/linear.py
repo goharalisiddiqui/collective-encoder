@@ -4,6 +4,34 @@ from .base import KLDSchedulerBase
 
 
 class KLDLinearScheduler(KLDSchedulerBase):
+    """
+    KLD scheduler that linearly interpolates the maximum KLD value across epochs.
+
+    Returns ``start_value`` prior to ``start_epoch``, ``end_value`` after
+    ``end_epoch``, and linearly interpolates between the two over the interval
+    ``[start_epoch, end_epoch]``. The internal epoch counter starts at ``1``
+    and is incremented at the end of each validation epoch.
+
+    Parameters
+    ----------
+    args : dict
+        Configuration dictionary requiring the following keys:
+
+        - ``start_value`` (float): Maximum KLD value at and before
+          ``start_epoch``.
+        - ``end_value`` (float): Maximum KLD value at and after ``end_epoch``.
+        - ``start_epoch`` (int): Epoch at which linear interpolation begins.
+        - ``end_epoch`` (int): Epoch at which linear interpolation ends (must
+          be strictly greater than ``start_epoch``).
+    **kwargs
+        Additional keyword arguments forwarded to ``KLDSchedulerBase``.
+
+    Raises
+    ------
+    ValueError
+        If ``start_epoch >= end_epoch``.
+    """
+
     _IDENTIFIER = "KLDLinearScheduler"
     _REQUIRED_ARGS = ['start_value', 'end_value', 'start_epoch', 'end_epoch']
 

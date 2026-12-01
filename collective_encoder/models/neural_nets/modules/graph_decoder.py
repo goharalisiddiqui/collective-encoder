@@ -12,37 +12,69 @@ class BondGraphDecoder(nn.Module):
     """Bond-based message passing GNN decoder with multi-head attention.
 
     Steps:
-      1. During initialization, a precomputed graph template is provided
-      2. The second feature of the edge attributes first embedded using radial basis functions
-      3. Then all the node and edge features are embedded using a individial MLPs like the encoder
-      4. L attention message passing layers (each with residual, BatchNorm, ELU).
-      5. The steps uptill now are only done once during initialization
-      6. During forward pass, we get the latent vector for the batch only.
-      7. We concatenate this latent vector and the node features from selected nodes after 
-         the message passing layers to get 4 vectors of interest
-      8. The first vector denotes the bond distance and is calculated between any two 
-         adjacent nodes. We concatenate the final node features of the two nodes and the 
-         latent vector to get the input
-      9. The second vector denotes the angle and is calculated between any three adjacent nodes
-      10. The third vector denotes the cosine of the dihedral angle and is calculated between any four 
-          adjacent nodes
-      11. The fourth vector denotes the sine of the dihedral angle and is calculated between any four 
-          adjacent nodes
-      12. Each of these vectors is then passed through a two-layer MLP with ELU activations 
-          and dropout to map to a single scalar output
+      1. During initialization, a precomputed graph template is provided.
+      2. The distance feature of the edge attributes is first embedded using
+         radial basis functions.
+      3. All node and edge features are embedded using individual MLPs like
+         the encoder.
+      4. L attention message passing layers (each with BatchNorm and ELU) are
+         applied to the template graph.
+      5. The template encoding steps are computed once during initialization
+         when ``precompute=True``.
+      6. During the forward pass, the latent vector for the batch is
+         concatenated with the encoded template node features for selected
+         bond, angle, and dihedral tuples.
+      7. Separate MLP heads map each concatenated representation to scalar
+         predictions for bond distances, angles, and dihedral cosines/sines.
 
-    Args:
-        template_data: PyG Data object (atom-level or bond-level template graph)
-        latent_dim: Output latent embedding size.
-        hidden_dim: Hidden embedding size.
-        num_layers: Number of message passing layers (L).
-        heads: Attention heads.
-        dropout: Dropout applied to attention coefficients.
-        rbf_dim: Number of radial basis functions for distance embedding.
-        rbf_min: Minimum distance for RBFs.
-        rbf_max: Maximum distance for RBFs.
-        rbf_gamma: Width parameter for RBFs.
-        precompute: Whether to precompute the structural embedding of the template graph.
+    Parameters
+    ----------
+    template_data : torch_geometric.data.Data
+        Template graph (atom-level or bond-level) containing node features
+        ``x``, edge indices ``edge_index``, and edge attributes ``edge_attr``.
+    latent_dim : int
+        Dimension of the input latent embedding.
+    label_indices : tuple of array-like, optional
+        Three-tuple ``(bond_index, angle_index, torsion_index)`` specifying
+        node index tuples for bonds, angles, and dihedrals.
+    node_embed_dim : int, default=10
+        Output dimension of the node feature embedding module.
+    edge_embed_dim : int, default=2
+        Output dimension of the edge feature embedding module.
+    hidden_dim : int, default=128
+        Hidden embedding dimension for message passing and prediction heads.
+    num_layers : int, default=4
+        Number of attention message passing layers (L).
+    heads : int, default=4
+        Number of multi-head attention heads.
+    dropout_mp : float, default=0.0
+        Dropout rate applied to attention coefficients in message passing.
+    dropout_mlp : float, default=0.0
+        Dropout rate applied in the final MLP prediction heads.
+    final_mlp_layers : int, default=3
+        Number of hidden linear layers in each prediction head MLP.
+    rbf_dim : int, default=16
+        Number of radial basis functions for edge distance embedding.
+    rbf_min : float, default=0.0
+        Minimum center value for radial basis functions.
+    rbf_max : float, default=4.0
+        Maximum center value for radial basis functions.
+    rbf_gamma : float, default=10.0
+        Width (inverse variance) parameter for radial basis functions.
+    precompute : bool, default=True
+        Whether to precompute the structural embedding of the template graph
+        at initialization.
+    out_labels : list of str, default=['bond_dist', 'angle', 'dihedral_cos', 'dihedral_sin']
+        Output dictionary keys corresponding to bond distance, angle,
+        dihedral cosine, and dihedral sine predictions.
+    dtype : torch.dtype, default=TENSOR_PRECISION
+        Tensor precision for model parameters and buffers.
+    species_templates : dict of int to torch_geometric.data.Data, optional
+        Mapping from species identifier to species-specific template graph
+        for multi-species decoding.
+    species_label_indices : dict of int to tuple, optional
+        Mapping from species identifier to ``(bond_index, angle_index,
+        torsion_index)`` tuples for multi-species decoding.
     """
     def __init__(
         self,
@@ -67,6 +99,54 @@ class BondGraphDecoder(nn.Module):
         species_templates: Optional[Dict[int, Any]] = None,
         species_label_indices: Optional[Dict[int, tuple]] = None,
     ):
+        """Initialize the bond-graph decoder, template embeddings, and MLP heads.
+
+        Parameters
+        ----------
+        template_data : torch_geometric.data.Data
+            Template graph containing ``x``, ``edge_index``, and ``edge_attr``.
+        latent_dim : int
+            Dimension of the input latent embedding.
+        label_indices : tuple of array-like, optional
+            Three-tuple ``(bond_index, angle_index, torsion_index)`` specifying
+            node index tuples for bonds, angles, and dihedrals.
+        node_embed_dim : int, default=10
+            Output dimension of the node feature embedding module.
+        edge_embed_dim : int, default=2
+            Output dimension of the edge feature embedding module.
+        hidden_dim : int, default=128
+            Hidden embedding dimension for message passing and prediction heads.
+        num_layers : int, default=4
+            Number of attention message passing layers.
+        heads : int, default=4
+            Number of attention heads in each message passing layer.
+        dropout_mp : float, default=0.0
+            Dropout probability applied to message passing attention weights.
+        dropout_mlp : float, default=0.0
+            Dropout probability applied within the output MLP heads.
+        final_mlp_layers : int, default=3
+            Number of hidden layers in each output MLP head.
+        rbf_dim : int, default=16
+            Number of radial basis functions used to embed edge distances.
+        rbf_min : float, default=0.0
+            Minimum center value for radial basis functions.
+        rbf_max : float, default=4.0
+            Maximum center value for radial basis functions.
+        rbf_gamma : float, default=10.0
+            Width parameter controlling the decay rate of the RBFs.
+        precompute : bool, default=True
+            Whether to precompute and cache the template node representations.
+        out_labels : list of str, default=['bond_dist', 'angle', 'dihedral_cos', 'dihedral_sin']
+            Keys used in the output dictionary for bond distance, angle,
+            dihedral cosine, and dihedral sine predictions.
+        dtype : torch.dtype, default=TENSOR_PRECISION
+            Data type for model parameters and processed template tensors.
+        species_templates : dict of int to torch_geometric.data.Data, optional
+            Per-species template graphs for multi-species decoding.
+        species_label_indices : dict of int to tuple, optional
+            Per-species ``(bond_index, angle_index, torsion_index)`` mappings
+            for multi-species decoding.
+        """
         super().__init__()
         self.latent_dim = latent_dim
         self.bond_index = np.array(label_indices[0])
@@ -178,7 +258,25 @@ class BondGraphDecoder(nn.Module):
         self.dih_sin_head = head(dihedral_in, final_mlp_layers)
 
     def _extract_template_edge_features(self, template_data) -> Tensor:
-        """Extract 5 one-hot bond-distance hop features + RBF distance features."""
+        """Extract one-hot bond-hop features and RBF-embedded edge distances.
+
+        Parameters
+        ----------
+        template_data : torch_geometric.data.Data
+            Template graph with ``edge_attr`` containing at least 6 columns:
+            5 one-hot bond-type/hop indicators followed by the edge length.
+
+        Returns
+        -------
+        torch.Tensor
+            Concatenated edge features of shape ``(E, 5 + rbf_dim)``.
+
+        Raises
+        ------
+        AssertionError
+            If ``template_data`` lacks ``edge_attr`` or has fewer than 6 edge
+            attribute columns.
+        """
         assert hasattr(template_data, 'edge_attr'), "template_data must have edge_attr"
         edge_attr_raw: Tensor = template_data.edge_attr.clone().detach()
         assert edge_attr_raw.size(1) >= 6, "edge_attr must contain 5 bond-type one-hot + length"
@@ -188,7 +286,20 @@ class BondGraphDecoder(nn.Module):
         return torch.cat([bond_types, bond_rbf], dim=-1)
 
     def _encode_template_graph(self, template_data, edge_features: Tensor) -> Tensor:
-        """Compute static atom node embeddings for a template graph."""
+        """Compute static atom node embeddings for a template graph.
+
+        Parameters
+        ----------
+        template_data : torch_geometric.data.Data
+            Template graph containing node features ``x`` and ``edge_index``.
+        edge_features : torch.Tensor
+            Processed edge feature tensor of shape ``(E, 5 + rbf_dim)``.
+
+        Returns
+        -------
+        torch.Tensor
+            Encoded node representations of shape ``(N, hidden_dim)``.
+        """
         with torch.no_grad():
             h = self.node_embed(template_data.x)
             e = self.edge_embed(edge_features)
@@ -200,12 +311,45 @@ class BondGraphDecoder(nn.Module):
 
     # ------------------------------------------------------------------
     def _rbf_embed(self, distances: Tensor) -> Tensor:
+        """Embed scalar edge distances using Gaussian radial basis functions.
+
+        Parameters
+        ----------
+        distances : torch.Tensor
+            One-dimensional tensor of edge distances of shape ``(E,)``.
+
+        Returns
+        -------
+        torch.Tensor
+            RBF-expanded distance features of shape ``(E, rbf_dim)``.
+        """
         # distances: (E,)
         diff = distances.unsqueeze(-1) - self.rbf_centers  # (E, rbf_dim)
         return torch.exp(-self.rbf_gamma * diff * diff)
 
     # ------------------------------------------------------------------
     def _compute_template_repr(self, device, species_id: Optional[int] = None):
+        """Retrieve precomputed template node embeddings on the target device.
+
+        Parameters
+        ----------
+        device : torch.device or str
+            Target device to which the template node embeddings are moved.
+        species_id : int, optional
+            Species identifier used to select a species-specific template
+            buffer when available.
+
+        Returns
+        -------
+        torch.Tensor
+            Precomputed template node embeddings of shape ``(N, hidden_dim)``
+            located on ``device``.
+
+        Raises
+        ------
+        RuntimeError
+            If template node representations were not precomputed.
+        """
         if species_id is not None and hasattr(self, f"template_node_repr_sp_{int(species_id)}"):
             return getattr(self, f"template_node_repr_sp_{int(species_id)}").to(device)
         if self.template_node_repr is not None:
@@ -221,7 +365,28 @@ class BondGraphDecoder(nn.Module):
         angle_idx: np.ndarray,
         dih_idx: np.ndarray,
     ) -> Dict[str, Tensor]:
-        """Decode a homogeneous batch of latent vectors using a single template."""
+        """Decode a homogeneous batch of latent vectors using a single template.
+
+        Parameters
+        ----------
+        latent : torch.Tensor
+            Batch of latent vectors of shape ``(B, latent_dim)``.
+        template_h : torch.Tensor
+            Encoded template node embeddings of shape ``(N, hidden_dim)``.
+        bond_idx : numpy.ndarray
+            Node index pairs of shape ``(N_bonds, 2)`` defining bonds.
+        angle_idx : numpy.ndarray
+            Node index triples of shape ``(N_angles, 3)`` defining angles.
+        dih_idx : numpy.ndarray
+            Node index quadruples of shape ``(N_dihedrals, 4)`` defining
+            dihedrals.
+
+        Returns
+        -------
+        dict of str to torch.Tensor
+            Mapping from each label in ``self.out_labels`` to its predicted
+            tensor of shape ``(B, N_items)``.
+        """
         B = latent.size(0)
         preds: Dict[str, Tensor] = {}
 

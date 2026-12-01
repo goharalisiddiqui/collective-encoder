@@ -30,6 +30,30 @@ def _build_sampler(
     search_space: SearchSpace,
     sampler_kwargs: Dict[str, Any] = None
 ) -> optuna.samplers.BaseSampler:
+    """
+    Construct an Optuna sampler instance from its configured name and options.
+
+    Automatically selects :class:`optuna.samplers.GridSampler` when requested
+    or when ``search_space`` is grid-compatible, and falls back to
+    :class:`optuna.samplers.TPESampler` for unrecognized names.
+
+    Parameters
+    ----------
+    sampler_name : str
+        Name of the sampler (e.g., ``"grid"``, ``"tpe"``, ``"cmaes"``,
+        ``"botorch"``, ``"random"``).
+    search_space : SearchSpace
+        Search space object queried for grid compatibility and discrete grid
+        definitions.
+    sampler_kwargs : dict of str to Any, optional
+        Additional keyword arguments forwarded to the Optuna sampler
+        constructor. Default is ``None``.
+
+    Returns
+    -------
+    optuna.samplers.BaseSampler
+        Instantiated Optuna sampler.
+    """
     sampler_name = sampler_name.lower()
     kwargs = sampler_kwargs or {}
     if sampler_name in ("grid", "gridsampler") or search_space.is_grid_compatible():
@@ -50,6 +74,24 @@ def _build_sampler(
 
 
 def _build_pruner(pruner_name: str, pruner_kwargs: Dict[str, Any] = None) -> optuna.pruners.BasePruner:
+    """
+    Construct an Optuna pruner instance from its configured name and options.
+
+    Parameters
+    ----------
+    pruner_name : str
+        Name of the pruner (e.g., ``"none"``, ``"hyperband"``, ``"median"``,
+        ``"percentile"``). Unrecognized or empty names default to
+        :class:`optuna.pruners.NopPruner`.
+    pruner_kwargs : dict of str to Any, optional
+        Additional keyword arguments forwarded to the Optuna pruner
+        constructor. Default is ``None``.
+
+    Returns
+    -------
+    optuna.pruners.BasePruner
+        Instantiated Optuna pruner.
+    """
     pruner_name = (pruner_name or "none").lower()
     kwargs = pruner_kwargs or {}
     if pruner_name in ("none", "nop", "noppruner"):
@@ -97,6 +139,24 @@ class OptunaStudyRunner:
     """
 
     def __init__(self, study_config: Dict[str, Any], metargs: Dict[str, Any]):
+        """
+        Initialize the Optuna study runner, base training config, search space, and objective.
+
+        Parameters
+        ----------
+        study_config : dict of str to Any
+            Configuration dictionary specifying study metadata, storage URI,
+            metrics, directions, base training config path, search space,
+            sampler, pruner, and execution backend.
+        metargs : dict of str to Any
+            Runtime metadata arguments including ``"run_dir"``.
+
+        Raises
+        ------
+        FileNotFoundError
+            If ``base_train_config`` is missing from ``study_config`` or does
+            not point to an existing file.
+        """
         self.config = study_config
         self.metargs = metargs
         self.study_run_dir = metargs["run_dir"]
@@ -169,6 +229,18 @@ class OptunaStudyRunner:
         )
 
     def create_or_load_study(self) -> optuna.Study:
+        """
+        Create a new Optuna study or load an existing study from configured storage.
+
+        When ``overwrite`` is enabled in ``self.config``, removes any existing
+        SQLite database file and deletes any pre-existing study with the same
+        name before creating a fresh study.
+
+        Returns
+        -------
+        optuna.Study
+            The created or loaded Optuna study object.
+        """
         if self.config.get("overwrite", False):
             # Clean SQLite database file if overwriting
             if self.storage.startswith("sqlite:///"):
@@ -194,6 +266,26 @@ class OptunaStudyRunner:
         return study
 
     def run(self, n_trials: Optional[int] = None, timeout: Optional[int] = None, n_jobs: int = 1) -> optuna.Study:
+        """
+        Run the Optuna hyperparameter optimization study and export visualizations.
+
+        Parameters
+        ----------
+        n_trials : int, optional
+            Number of trials to execute. If ``None``, falls back to
+            ``self.config["n_trials"]``, the total grid combinations for
+            grid-compatible search spaces, or ``20``.
+        timeout : int, optional
+            Maximum optimization duration in seconds. Defaults to
+            ``self.config.get("timeout", None)``.
+        n_jobs : int, optional
+            Number of parallel worker threads/jobs. Default is ``1``.
+
+        Returns
+        -------
+        optuna.Study
+            The completed Optuna study object.
+        """
         study = self.create_or_load_study()
 
         # Compute default n_trials
@@ -253,6 +345,19 @@ class OptunaStudyRunner:
         return study
 
     def print_summary(self, study: optuna.Study) -> None:
+        """
+        Print a formatted summary of completed trials and best hyperparameters.
+
+        Parameters
+        ----------
+        study : optuna.Study
+            The Optuna study whose trial statistics and best result(s) will be
+            printed to standard output.
+
+        Returns
+        -------
+        None
+        """
         print("\n" + "=" * 65)
         print(f" Optuna Study Completed : {study.study_name}")
         print(f" Total Trials Run       : {len(study.trials)}")
@@ -274,6 +379,15 @@ class OptunaStudyRunner:
 
 
 def parse_args():
+    """
+    Parse command-line arguments for the Optuna hyperparameter optimization CLI.
+
+    Returns
+    -------
+    argparse.Namespace
+        Parsed command-line arguments including study config path, execution
+        backend overrides, trial budget, and visualization flags.
+    """
     parser = argparse.ArgumentParser(
         description="Run Hyperparameter Optimization studies using Optuna for collective_encoder",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
@@ -295,6 +409,14 @@ def parse_args():
 
 
 def main():
+    """
+    Entry point for the ``collective-encoder-optuna`` CLI command.
+
+    Loads default and user Optuna configurations, applies CLI overrides,
+    dispatches ``--plot-only`` or ``--dashboard`` modes when requested, and
+    otherwise prepares the study run directory and executes
+    :class:`OptunaStudyRunner`.
+    """
     args = parse_args()
 
     # Load defaults and user config via crb

@@ -15,12 +15,37 @@ class MajorityVoteClassifier:
     classifier when both inputs and targets are discrete.
     """
     def __init__(self, random_state: Optional[int] = None):
+        """
+        Initialize the deterministic majority-vote classifier.
+
+        Parameters
+        ----------
+        random_state : int, optional
+            Optional random seed accepted for scikit-learn API compatibility
+            (unused because majority voting is deterministic). Default is ``None``.
+        """
         self.random_state = random_state
         self.vote_map_: Dict[int, int] = {}
         self.majority_class_: int = 0
         self.classes_: np.ndarray = np.array([])
 
     def fit(self, X: np.ndarray, y: np.ndarray) -> "MajorityVoteClassifier":
+        """
+        Fit the majority-vote mapping from discrete input features to factor classes.
+
+        Parameters
+        ----------
+        X : numpy.ndarray
+            Discrete integer input features (e.g., argmin latent dimension indices)
+            of shape ``(N,)`` or ``(N, 1)``.
+        y : numpy.ndarray
+            Integer ground-truth factor class labels of shape ``(N,)`` or ``(N, 1)``.
+
+        Returns
+        -------
+        MajorityVoteClassifier
+            The fitted classifier instance (``self``).
+        """
         X_flat = np.squeeze(np.asarray(X, dtype=int))
         y_flat = np.squeeze(np.asarray(y, dtype=int))
         self.classes_ = np.unique(y_flat)
@@ -43,6 +68,22 @@ class MajorityVoteClassifier:
         return self
 
     def predict(self, X: np.ndarray) -> np.ndarray:
+        """
+        Predict factor class labels for discrete input features.
+
+        Unseen feature values fall back to the overall training majority class.
+
+        Parameters
+        ----------
+        X : numpy.ndarray
+            Discrete integer input features of shape ``(N,)``, ``(N, 1)``, or
+            a 0-D scalar array.
+
+        Returns
+        -------
+        numpy.ndarray
+            1-D integer array of predicted factor class indices.
+        """
         X_flat = np.squeeze(np.asarray(X, dtype=int))
         if X_flat.ndim == 0:
             return np.array([self.vote_map_.get(int(X_flat), self.majority_class_)])

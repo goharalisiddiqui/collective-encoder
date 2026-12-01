@@ -4,6 +4,40 @@ from .base import KLDSchedulerBase
 
 
 class KLDAutoScheduler(KLDSchedulerBase):
+    """
+    Adaptive KLD scheduler driven by a monitored validation metric.
+
+    Automatically adjusts the scheduled maximum KLD value at the end of each
+    validation epoch based on ``monitor_metric`` (e.g., validation
+    reconstruction loss). While the monitored metric improves (decreases), the
+    current KLD maximum is held constant. When the metric stops improving, the
+    KLD maximum is scaled by ``1.0 + increase_factor`` up to ``kld_max``.
+
+    Parameters
+    ----------
+    args : dict, optional
+        Configuration dictionary supporting the following optional keys:
+
+        - ``kld_initial`` (float, default ``0.0``): Initial maximum KLD value
+          (must be ``>= 0``).
+        - ``kld_max`` (float, default ``1.0``): Upper bound on the scheduled
+          maximum KLD value (must be ``> 0``).
+        - ``increase_factor`` (float, default ``0.1``): Relative multiplicative
+          increase applied when the monitored metric fails to improve (must be
+          ``> 0``).
+        - ``monitor_metric`` (str, default ``"val_rec_loss"``): Name of the
+          metric in ``plmodule.trainer.callback_metrics`` to monitor.
+    **kwargs
+        Additional keyword arguments forwarded to ``KLDSchedulerBase``.
+
+    Raises
+    ------
+    ValueError
+        If ``kld_initial < 0``, ``kld_max <= 0``, ``increase_factor <= 0``, or
+        if ``monitor_metric`` is missing from callback metrics at validation
+        epoch end.
+    """
+
     _IDENTIFIER = "KLDAutoScheduler"
     _OPTIONAL_ARGS = {
         "kld_initial": 0.0,
@@ -11,14 +45,6 @@ class KLDAutoScheduler(KLDSchedulerBase):
         "increase_factor": 0.1,
         "monitor_metric": "val_rec_loss",
     }
-    """
-    Automatically sets kld_max according to the value of the monitored metric at validation epoch end (e.g. validation reconstruction loss).
-    If the monitored metric is improving (decreasing), keeps the current kld_max value to keep improving with same regularization.
-    Otherwise, gradually relax the regularization by the specified factor, allowing the model to focus more on reconstruction.
-    
-    This allows for a dynamic balance between reconstruction and regularization during training, potentially leading to better convergence and performance.
-    
-    """
     
     def __init__(
         self,

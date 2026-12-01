@@ -173,6 +173,40 @@ def _read_config(config_path: str) -> dict:
     return config
 
 def prepare(settings: dict, config_path, debug: bool = False):
+    """
+    Prepare the module runtime environment from configuration files and defaults.
+
+    Merges the module default configuration with the user configuration file
+    (or CLI-supplied configuration path), applies debug overrides when enabled,
+    initializes the run directory and logging, and saves ``run_config.yaml``.
+
+    Parameters
+    ----------
+    settings : dict
+        Module-specific settings dictionary containing at least ``'module'``
+        (one of ``'dmod'``, ``'trainer'``, or ``'tester'``) and optional
+        ``'required_keys'``.
+    config_path : str or None
+        Path to the user YAML configuration file. If ``None``, arguments are
+        parsed from the command line via :func:`parse_args`.
+    debug : bool, optional
+        Whether to enable debug mode and merge the module's ``debug.yaml``
+        overrides. Default is ``False``.
+
+    Returns
+    -------
+    tuple of (dict, dict)
+        A 2-tuple ``(config, metargs)`` containing the resolved configuration
+        dictionary and runtime metadata arguments (``verbose``,
+        ``root_logger_name``, and ``run_dir``).
+
+    Raises
+    ------
+    ValueError
+        If ``'module'`` is missing from ``settings`` or not a valid module name.
+    FileNotFoundError
+        If the default or user configuration file does not exist.
+    """
     return _prepare(settings, config_path, debug)
 
 def _prepare(settings: dict, config_path: str = None, debug: bool = False):
@@ -238,13 +272,40 @@ def load_datamodule(config, metargs):
     pytorch_lightning.LightningDataModule
         The initialized or loaded DataModule.
     """
-    if 'load_datamodule' in config:
+    if config.get('load_datamodule') is not None:
         dmod_path = config['load_datamodule']
         _log.info("Loading datamodule from: " + dmod_path)
-        dmod_ckpt = os.path.join(dmod_path, "datamodule.pth")
-        
+        if dmod_path.endswith(".pth"):
+            dmod_ckpt = dmod_path
+            dmod_dir = os.path.dirname(dmod_path)
+        else:
+            dmod_ckpt = os.path.join(dmod_path, "datamodule.pth")
+            dmod_dir = dmod_path
+
+        if not os.path.isfile(dmod_ckpt):
+            raise FileNotFoundError(f"Saved datamodule not found at {dmod_ckpt}")
+
         # torch.serialization.add_safe_globals(torch.serialization.get_unsafe_globals_in_checkpoint(dmod_ckpt)) # !!! Very Unsafe, only do this if you trust the source of the checkpoint !!!
         dm = torch.load(dmod_ckpt, weights_only=False)
+
+        # Rebase relative precomputed graph directories if not found from current working directory
+        for split_attr in ("train_data", "val_data", "test_data", "predict_data"):
+            ds = getattr(dm, split_attr, None)
+            if (
+                ds is not None
+                and getattr(ds, "precompute_graphs", False)
+                and hasattr(ds, "precompute_graphs_dir")
+                and ds.precompute_graphs_dir
+                and not os.path.isdir(ds.precompute_graphs_dir)
+            ):
+                candidate = os.path.join(dmod_dir, os.path.basename(ds.precompute_graphs_dir))
+                if os.path.isdir(candidate):
+                    _log.info(
+                        f"Rebasing {split_attr}.precompute_graphs_dir from "
+                        f"'{ds.precompute_graphs_dir}' to '{candidate}'"
+                    )
+                    ds.precompute_graphs_dir = candidate
+
         dm_args = dm.get_args()
         dm_override_args = config.get('datamodule_args', {})
         for key, value in dm_override_args.items():

@@ -38,10 +38,47 @@ class CEModelBase(nn.Module, CEModule, ABC):
 
     @staticmethod
     def extract_args_from_datamodule(datamodule, args: dict) -> dict:
-        """Extract dataset-specific properties into args dict before instantiation."""
+        """
+        Extract dataset-specific properties into the model arguments dictionary.
+
+        Called before model instantiation to populate architecture arguments
+        that depend on the prepared datamodule. Subclasses override this hook
+        to inject fields such as feature dimensions or graph metadata.
+
+        Parameters
+        ----------
+        datamodule : BaseDataModule
+            Prepared datamodule instance containing dataset metadata.
+        args : dict
+            Model configuration arguments dictionary to update.
+
+        Returns
+        -------
+        dict
+            Updated model configuration arguments dictionary.
+        """
         return args
 
     def __init__(self, args: Dict[str, Any] = None, **kwargs) -> None:
+        """
+        Initialize the base model, normalization buffers, and test evaluation hooks.
+
+        Parameters
+        ----------
+        args : dict of str to Any, optional
+            Model configuration dictionary validated by :class:`CEModule`.
+            Optional keys include ``normIn``, ``export_latent``,
+            ``output_directory``, and ``extra_test_metrics``.
+        **kwargs
+            Additional runtime keyword arguments forwarded to :class:`CEModule`
+            and metric constructors.
+
+        Raises
+        ------
+        RuntimeError
+            If an extra test metric specified in ``extra_test_metrics`` fails
+            to initialize.
+        """
         nn.Module.__init__(self)
         CEModule.__init__(self, args=args, **kwargs)
 
@@ -74,14 +111,36 @@ class CEModelBase(nn.Module, CEModule, ABC):
 
     @abstractmethod
     def get_norm_len(self) -> int:
-        """Return the expected length of the Mean and Range normalization buffers."""
+        """
+        Return the expected length of the ``Mean`` and ``Range`` normalization buffers.
+
+        Returns
+        -------
+        int
+            Number of elements required for the normalization buffers.
+        """
         pass
 
     def set_norm(self, datamodule=None) -> None:
-        """Load feature statistics from the datamodule scaler.
+        """
+        Load feature statistics from the datamodule scaler into normalization buffers.
 
-        Args:
-            datamodule: Optional datamodule reference. If None, retrieves from attached trainer.
+        Reads the mean and scale arrays from the datamodule, replaces any zero
+        scale entries with ``1.0`` to avoid division by zero, validates buffer
+        dimensions via :meth:`_validate_norm_sizes`, and marks ``normSet`` as
+        ``True``.
+
+        Parameters
+        ----------
+        datamodule : BaseDataModule, optional
+            Datamodule providing ``get_scaler_mean()`` and
+            ``get_scaler_scale()``. If ``None``, retrieves the datamodule from
+            the attached trainer or ``self.datamodule``.
+
+        Raises
+        ------
+        RuntimeError
+            If no datamodule is available to retrieve normalization statistics.
         """
         dm = datamodule
         if dm is None:
@@ -111,7 +170,23 @@ class CEModelBase(nn.Module, CEModule, ABC):
             self.log_msg("Normalization buffers set from datamodule scaler.")
 
     def normalize(self, x: Union[torch.Tensor, Data]) -> Union[torch.Tensor, Data]:
-        """Normalize input data using the stored Mean and Range buffers."""
+        """
+        Normalize input data using the stored ``Mean`` and ``Range`` buffers.
+
+        Returns ``x`` unchanged when ``normIn`` is ``False``. If normalization
+        buffers have not yet been populated (``normSet`` is ``False``), calls
+        :meth:`set_norm` before delegating to :meth:`_normalize`.
+
+        Parameters
+        ----------
+        x : torch.Tensor or torch_geometric.data.Data
+            Raw input data to normalize.
+
+        Returns
+        -------
+        torch.Tensor or torch_geometric.data.Data
+            Normalized data, or ``x`` unchanged if ``normIn`` is ``False``.
+        """
         if not self.normIn:
             return x
         if not self.normSet:
@@ -119,7 +194,23 @@ class CEModelBase(nn.Module, CEModule, ABC):
         return self._normalize(x)
 
     def denormalize(self, x: Union[torch.Tensor, Data]) -> Union[torch.Tensor, Data]:
-        """Denormalize input data using the stored Mean and Range buffers."""
+        """
+        Denormalize data using the stored ``Mean`` and ``Range`` buffers.
+
+        Returns ``x`` unchanged when ``normIn`` is ``False``. If normalization
+        buffers have not yet been populated (``normSet`` is ``False``), calls
+        :meth:`set_norm` before delegating to :meth:`_denormalize`.
+
+        Parameters
+        ----------
+        x : torch.Tensor or torch_geometric.data.Data
+            Normalized data to map back to the original feature scale.
+
+        Returns
+        -------
+        torch.Tensor or torch_geometric.data.Data
+            Denormalized data, or ``x`` unchanged if ``normIn`` is ``False``.
+        """
         if not self.normIn:
             return x
         if not self.normSet:
@@ -128,16 +219,58 @@ class CEModelBase(nn.Module, CEModule, ABC):
 
     @abstractmethod
     def _normalize(self, x: Union[torch.Tensor, Data]) -> Union[torch.Tensor, Data]:
-        """Normalize input data using the stored Mean and Range buffers."""
+        """
+        Apply model-specific normalization using ``self.Mean`` and ``self.Range``.
+
+        Parameters
+        ----------
+        x : torch.Tensor or torch_geometric.data.Data
+            Raw input data to normalize.
+
+        Returns
+        -------
+        torch.Tensor or torch_geometric.data.Data
+            Normalized input data.
+        """
         pass
 
     @abstractmethod
     def _denormalize(self, x: Union[torch.Tensor, Data]) -> Union[torch.Tensor, Data]:
-        """Denormalize input data using the stored Mean and Range buffers."""
+        """
+        Apply model-specific denormalization using ``self.Mean`` and ``self.Range``.
+
+        Parameters
+        ----------
+        x : torch.Tensor or torch_geometric.data.Data
+            Normalized data to denormalize.
+
+        Returns
+        -------
+        torch.Tensor or torch_geometric.data.Data
+            Denormalized data.
+        """
         pass
 
     def _validate_norm_sizes(self, Mean: torch.Tensor, Range: torch.Tensor) -> None:
-        """Hook for subclasses to assert normalization buffer dimensions."""
+        """
+        Validate that normalization buffer dimensions match model expectations.
+
+        Subclasses may override this hook to assert buffer shapes or element
+        counts and raise an error on mismatch.
+
+        Parameters
+        ----------
+        Mean : torch.Tensor
+            Feature mean buffer loaded from the datamodule scaler.
+        Range : torch.Tensor
+            Feature scale buffer loaded from the datamodule scaler.
+
+        Raises
+        ------
+        ValueError
+            May be raised by subclasses if buffer sizes do not match the
+            expected input feature dimensions.
+        """
         pass
 
     # ------------------------------------------------------------------
@@ -297,9 +430,33 @@ class CEModelBase(nn.Module, CEModule, ABC):
     # ------------------------------------------------------------------
 
     def add_test_plotter(self, plotter_name: str, plotter_args: dict = None) -> None:
+        """
+        Register a test plotter to be instantiated and run during testing.
+
+        Parameters
+        ----------
+        plotter_name : str
+            Registered identifier of the test plotter in the ``"testplotters"``
+            plugin registry.
+        plotter_args : dict, optional
+            Configuration arguments passed to the test plotter upon
+            initialization.
+        """
         self.test_plotters.append((plotter_name, plotter_args))
 
     def _plot_test_start(self) -> None:
+        """
+        Instantiate all registered test plotters at the start of testing.
+
+        Resolves each registered plotter name via the ``"testplotters"``
+        registry, attaches ``self.logger`` when available, and replaces
+        ``self.test_plotters`` with the initialized plotter instances.
+
+        Raises
+        ------
+        RuntimeError
+            If any registered test plotter fails to initialize.
+        """
         from collective_encoder.common.registry import get_module
 
         initialized_plotters = []
@@ -316,6 +473,36 @@ class CEModelBase(nn.Module, CEModule, ABC):
         self.test_plotters = initialized_plotters
 
     def _plot_test_batch(self, inp, latent, output, labels, meta, datamodule=None) -> None:
+        """
+        Forward a single test batch to all initialized test plotters.
+
+        Converts tensor labels into a dictionary keyed by the datamodule's
+        label names before calling ``add_batch`` on each plotter.
+
+        Parameters
+        ----------
+        inp : torch.Tensor or torch_geometric.data.Data
+            Normalized model input batch.
+        latent : torch.Tensor
+            Latent representations produced by the model.
+        output : torch.Tensor or None
+            Reconstructed or predicted model outputs.
+        labels : torch.Tensor or dict
+            Ground-truth labels for the batch, either as a 2D tensor whose
+            columns match the datamodule label names or as a pre-keyed dict.
+        meta : dict of str to Any
+            Metadata dictionary produced during the forward pass and metric
+            evaluation.
+        datamodule : BaseDataModule, optional
+            Datamodule providing ``get_label_names()``. If ``None``, attempts
+            to resolve it from the attached trainer or ``self.datamodule``.
+
+        Raises
+        ------
+        ValueError
+            If the number of label columns does not match the datamodule label
+            names, or if ``labels`` is neither a tensor nor a dict.
+        """
         dm = datamodule
         if dm is None:
             if hasattr(self, "trainer") and self.trainer and hasattr(self.trainer, "datamodule") and self.trainer.datamodule:
@@ -340,6 +527,12 @@ class CEModelBase(nn.Module, CEModule, ABC):
             plotter.add_batch(inp, latent, output, labels_dict, meta)
 
     def _plot_test_finish(self) -> None:
+        """
+        Finalize all initialized test plotters after the test loop completes.
+
+        Invokes ``finish()`` on each plotter and logs any exception raised
+        without aborting remaining plotters.
+        """
         for plotter in self.test_plotters:
             try:
                 plotter.finish()
@@ -347,7 +540,15 @@ class CEModelBase(nn.Module, CEModule, ABC):
                 self.log_exception(f"Error occurred while finishing test plotter :[{type(plotter).__name__}] {e}")
 
     def get_test_plotter_metrics(self) -> Dict[str, float]:
-        """Collects all scalar metrics recorded by initialized test plotters."""
+        """
+        Collect all scalar metrics recorded by initialized test plotters.
+
+        Returns
+        -------
+        dict of str to float
+            Aggregated mapping of metric names to scalar values from every
+            test plotter that implements ``get_metrics()``.
+        """
         metrics: Dict[str, float] = {}
         for plotter in getattr(self, "test_plotters", []):
             if hasattr(plotter, "get_metrics"):
@@ -365,6 +566,41 @@ class CEModelBase(nn.Module, CEModule, ABC):
         stage: str,
         batch_size: int = None,
     ) -> dict:
+        """
+        Evaluate a collection of loss or metric callables and log scalar values.
+
+        Iterates over ``funcs``, logs scalar outputs and scalar metadata entries
+        when ``self.log`` is available, prefixes metadata keys with ``"test_"``
+        during the ``"test"`` stage to avoid collisions, and updates ``meta``
+        in place.
+
+        Parameters
+        ----------
+        inp : torch.Tensor or torch_geometric.data.Data
+            Normalized input batch.
+        latent : torch.Tensor
+            Latent representation tensor.
+        output : torch.Tensor or None
+            Model output tensor.
+        labels : torch.Tensor or dict
+            Target labels for the batch.
+        meta : dict of str to Any
+            Metadata dictionary updated in place with each callable's returned
+            metadata.
+        funcs : dict of str to Callable
+            Mapping of metric/loss names to callables with signature
+            ``func(inp, latent, output, labels, meta) -> (result, result_meta)``.
+        stage : str
+            Execution stage prefix used for logging (e.g., ``"train"``,
+            ``"val"``, or ``"test"``).
+        batch_size : int, optional
+            Batch size forwarded to ``self.log`` for epoch aggregation.
+
+        Returns
+        -------
+        dict of str to Any
+            Mapping of each callable name to its computed primary result.
+        """
         results = {}
         for name, func in funcs.items():
             result, result_meta = func(inp, latent, output, labels, meta)
@@ -389,6 +625,24 @@ class CEModelBase(nn.Module, CEModule, ABC):
         return results
 
     def _batch_split(self, batch):
+        """
+        Unpack a dataloader batch into input data and target labels.
+
+        Parameters
+        ----------
+        batch : tuple or list
+            Two-element sequence of ``(data, labels)``.
+
+        Returns
+        -------
+        tuple
+            Unpacked ``(data, labels)`` pair.
+
+        Raises
+        ------
+        ValueError
+            If ``batch`` is not a 2-element tuple or list.
+        """
         if not isinstance(batch, (tuple, list)) or len(batch) != 2:
             self.raise_error(
                 f"Expected batch to be a tuple or list of (data, labels), got "
@@ -402,7 +656,21 @@ class CEModelBase(nn.Module, CEModule, ABC):
     # ------------------------------------------------------------------
 
     def test(self, datamodule) -> None:
-        """Evaluate model on datamodule test set and execute all test plotters."""
+        """
+        Evaluate the model on the datamodule test set and run all test plotters.
+
+        Intended for non-Lightning or analytical models that do not run through
+        a PyTorch Lightning ``Trainer``. Initializes normalization buffers if
+        needed, switches the model to evaluation mode, iterates over
+        ``datamodule.test_dataloader()`` under ``torch.no_grad()``, and
+        dispatches each batch to registered test plotters.
+
+        Parameters
+        ----------
+        datamodule : BaseDataModule
+            Prepared datamodule providing ``test_dataloader()`` and optional
+            normalization statistics.
+        """
         self.datamodule = datamodule
         if self.normIn and not self.normSet:
             self.set_norm(datamodule)
@@ -428,7 +696,17 @@ class CEModelBase(nn.Module, CEModule, ABC):
     # ------------------------------------------------------------------
 
     def save_checkpoint(self, checkpoint_path: str) -> None:
-        """Save model state dict and hyperparameters to checkpoint file."""
+        """
+        Save the model state dictionary and hyperparameters to a checkpoint file.
+
+        Creates parent directories if they do not exist and writes a serialized
+        dictionary containing ``"state_dict"`` and ``"hyper_parameters"``.
+
+        Parameters
+        ----------
+        checkpoint_path : str
+            Destination filesystem path for the checkpoint file.
+        """
         os.makedirs(os.path.dirname(checkpoint_path), exist_ok=True)
         torch.save(
             {
@@ -441,7 +719,30 @@ class CEModelBase(nn.Module, CEModule, ABC):
 
     @classmethod
     def load_from_checkpoint(cls, checkpoint_path: str, args: dict = None, **kwargs) -> "CEModelBase":
-        """Load model instance from checkpoint file."""
+        """
+        Load a model instance and its weights from a checkpoint file.
+
+        Reads saved hyperparameters from the checkpoint, optionally overrides
+        them with ``args``, instantiates ``cls``, strips any leading
+        ``"model."`` key prefix from the state dictionary, and loads weights
+        with ``strict=False``.
+
+        Parameters
+        ----------
+        checkpoint_path : str
+            Filesystem path to the saved checkpoint file.
+        args : dict, optional
+            Dictionary of model arguments to merge over the checkpoint's saved
+            arguments before instantiation.
+        **kwargs
+            Additional runtime keyword arguments forwarded to the model
+            constructor.
+
+        Returns
+        -------
+        CEModelBase
+            Initialized model instance populated with checkpoint weights.
+        """
         ckpt = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
         saved_args = ckpt.get("hyper_parameters", {}).get("args", {})
         if args is not None:

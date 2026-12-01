@@ -8,6 +8,14 @@ from collective_encoder.models.neural_nets.dvae_net import DVAE
 
 
 class EDVAE(DVAE):
+    """Embedded Deterministic Variational Autoencoder (EDVAE).
+
+    Extends :class:`DVAE` with an input embedding and output de-embedding layer
+    (e.g., ``embedding_type="flatten"``) to handle multi-dimensional structural
+    tensors such as atomic positions (``POSITIONS`` datasets) before passing
+    them through the dense variational encoder and deterministic decoder.
+    """
+
     _IDENTIFIER = "EDVAE"
     _COMPATIBLE_DATASETS = DVAE._COMPATIBLE_DATASETS + ['POSITIONS']
     _REQUIRED_ARGS = DVAE._REQUIRED_ARGS + ['embedding_type']

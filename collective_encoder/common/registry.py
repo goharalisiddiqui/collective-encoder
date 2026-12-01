@@ -15,6 +15,19 @@ _MISSING = object()
 
 @dataclass
 class _Entry:
+    """
+    Internal registry record representing a lazily loaded plugin entry.
+
+    Attributes
+    ----------
+    source : str
+        Dotted module import path (e.g., ``"package.module"``) or path to a
+        Python source file (e.g., ``"/abs/path/file.py"``).
+    attr : str
+        Attribute (class or function) name inside ``source``.
+    obj : Any
+        Cached imported object, or ``_MISSING`` until first loaded.
+    """
     source: str          # "/abs/path/file.py" or "package.module"
     attr: str            # class/function name inside that module
     obj: Any = _MISSING  # cached after first load
@@ -29,6 +42,31 @@ _BASES: dict[str, type | tuple[type, ...] | None] = {}
 
 def register(kind: str, name: str, source: str | Path, attr: str | None = None,
              *, overwrite: bool = False) -> None:
+    """
+    Register a lazily imported plugin under a defined plugin kind.
+
+    Parameters
+    ----------
+    kind : str
+        Plugin category name previously declared via :func:`define_kind`.
+    name : str
+        Unique identifier for the plugin within ``kind``.
+    source : str or pathlib.Path or tuple of (str, str)
+        Dotted module path or filesystem path to a ``.py`` file. If ``attr`` is
+        ``None``, ``source`` is unpacked as a ``(source, attr)`` pair.
+    attr : str, optional
+        Attribute name to look up inside ``source``. Defaults to ``None``.
+    overwrite : bool, optional
+        If ``True``, allow replacing an existing registration for ``name``.
+        Defaults to ``False``.
+
+    Raises
+    ------
+    KeyError
+        If ``kind`` has not been declared with :func:`define_kind`.
+    ValueError
+        If ``name`` is already registered under ``kind`` and ``overwrite`` is ``False``.
+    """
     if kind not in _BASES:
         raise KeyError(f"Unknown plugin kind {kind!r}. Call define_kind() first. "
                        f"Defined kinds: {sorted(_BASES)}")
@@ -43,6 +81,30 @@ def register(kind: str, name: str, source: str | Path, attr: str | None = None,
 
 
 def get(kind: str, name: str) -> Any:
+    """
+    Retrieve a registered plugin, importing and validating it lazily on first access.
+
+    Parameters
+    ----------
+    kind : str
+        Plugin category name.
+    name : str
+        Registered plugin identifier within ``kind``.
+
+    Returns
+    -------
+    Any
+        The imported and cached plugin object (typically a class).
+
+    Raises
+    ------
+    KeyError
+        If ``kind`` is unknown or ``name`` is not registered under ``kind``.
+    ImportError
+        If the configured attribute cannot be found in the plugin's source module.
+    TypeError
+        If the loaded object does not subclass the required base class for ``kind``.
+    """
     if kind not in _BASES:
         raise KeyError(f"Unknown plugin kind {kind!r}. Kinds: {sorted(_BASES)}")
     try:
@@ -65,10 +127,31 @@ def get(kind: str, name: str) -> Any:
 get_module = get  # alias
 
 def available(kind: str) -> list[str]:
+    """
+    Return the sorted list of registered plugin names for a given kind.
+
+    Parameters
+    ----------
+    kind : str
+        Plugin category name.
+
+    Returns
+    -------
+    list of str
+        Sorted plugin identifiers registered under ``kind`` (empty if ``kind`` is unknown).
+    """
     return sorted(_REGISTRY.get(kind, {}))
 
 
 def kinds() -> list[str]:
+    """
+    Return the sorted list of all defined plugin kinds.
+
+    Returns
+    -------
+    list of str
+        Sorted names of all plugin kinds in the registry.
+    """
     return sorted(_REGISTRY)
 
 
@@ -76,10 +159,42 @@ def kinds() -> list[str]:
 
 
 def _is_file_path(source: str) -> bool:
+    """
+    Determine whether a plugin source specification refers to a file path.
+
+    Parameters
+    ----------
+    source : str
+        Module import path or filesystem path string.
+
+    Returns
+    -------
+    bool
+        ``True`` if ``source`` ends with ``".py"`` or contains path separators,
+        otherwise ``False``.
+    """
     return source.endswith(".py") or "/" in source or "\\" in source
 
 
 def _import_source(source: str) -> ModuleType:
+    """
+    Import a module either by dotted module path or from a Python file path.
+
+    Parameters
+    ----------
+    source : str
+        Dotted module name or filesystem path to a ``.py`` file.
+
+    Returns
+    -------
+    types.ModuleType
+        The imported module object.
+
+    Raises
+    ------
+    FileNotFoundError
+        If ``source`` is a file path that does not exist.
+    """
     if not _is_file_path(source):
         return importlib.import_module(source)
 
@@ -105,13 +220,47 @@ def _import_source(source: str) -> ModuleType:
 
 
 def define_kind(kind: str, base: type | tuple[type, ...] | None = None) -> None:
-    """Declare a plugin kind and the base class its plugins must inherit from."""
+    """
+    Declare a plugin kind and the base class its plugins must inherit from.
+
+    Parameters
+    ----------
+    kind : str
+        Unique plugin category name.
+    base : type or tuple of type, optional
+        Base class (or tuple of base classes) that plugins of this kind must
+        subclass, or ``None`` to disable base-class validation. Defaults to ``None``.
+
+    Raises
+    ------
+    ValueError
+        If ``kind`` is already defined with a different ``base``.
+    """
     if kind in _BASES and _BASES[kind] is not base:
         raise ValueError(f"Kind {kind!r} is already defined with base {_BASES[kind]!r}")
     _BASES[kind] = base
     _REGISTRY.setdefault(kind, {})
 
 def _check_base(kind: str, name: str, entry: _Entry, obj: Any) -> None:
+    """
+    Validate that a loaded plugin object subclasses the base class declared for its kind.
+
+    Parameters
+    ----------
+    kind : str
+        Plugin category name.
+    name : str
+        Registered plugin identifier.
+    entry : _Entry
+        Registry entry metadata used in error reporting.
+    obj : Any
+        Loaded plugin object to validate.
+
+    Raises
+    ------
+    TypeError
+        If ``kind`` requires a base class and ``obj`` is not a subclass of it.
+    """
     base = _BASES[kind]
     if base is None:
         return
@@ -126,8 +275,20 @@ def _check_base(kind: str, name: str, entry: _Entry, obj: Any) -> None:
 
 def lazy_exports(package: str, targets: dict[str, str]):
     """
-    targets: {"CsvLoader": "mylib.dataloaders.csv:CsvLoader", ...}
-    Returns (__getattr__, __dir__) to assign in the package's __init__.py.
+    Create PEP 562 ``__getattr__`` and ``__dir__`` callables for lazy package exports.
+
+    Parameters
+    ----------
+    package : str
+        Fully qualified name of the package (typically ``__name__``).
+    targets : dict of str to str
+        Mapping from exported attribute name to ``"module.path:AttributeName"``.
+
+    Returns
+    -------
+    tuple of (callable, callable)
+        Pair ``(__getattr__, __dir__)`` intended to be assigned at module level
+        in the package's ``__init__.py``.
     """
     def __getattr__(name: str):
         try:
