@@ -16,6 +16,7 @@ test:
     - python -m pip install --upgrade pip
     - pip install "torch>=2.5.0,<3.0.0" --index-url https://download.pytorch.org/whl/cpu
     - pip install -e ".[dev,sweeps]"
+    - pip install --no-cache-dir --force-reinstall --no-deps "git+https://github.com/goharalisiddiqui/gslibs.git@main"
   script:
     - ruff check collective_encoder/testing collective_encoder/common/protocols.py collective_encoder/models/analytical_base.py tests/contracts tests/integration tests/unit/test_algorithm_specifics.py tests/unit/test_csv_plot_logger.py tests/unit/test_hpo_and_runners.py
     - mypy --follow-imports=silent collective_encoder/common/protocols.py collective_encoder/testing collective_encoder/models/analytical_base.py

@@ -43,7 +43,7 @@ dependencies = [
     "torch-geometric>=2.6.0,<3.0.0",
     "einops>=0.7.0,<1.0.0",
     "wandb>=0.20.0,<1.0.0",
-    "gslibs @ git+https://github.com/goharalisiddiqui/gslibs.git",
+    "gslibs @ git+https://github.com/goharalisiddiqui/gslibs.git@main",
 ]
 
 [project.optional-dependencies]

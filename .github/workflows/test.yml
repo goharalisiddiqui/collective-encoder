@@ -28,6 +28,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install "torch>=2.5.0,<3.0.0" --index-url https://download.pytorch.org/whl/cpu
           pip install -e ".[dev,sweeps]"
+          pip install --no-cache-dir --force-reinstall --no-deps "git+https://github.com/goharalisiddiqui/gslibs.git@main"
 
       - name: Lint & type-check contract framework
         run: |
