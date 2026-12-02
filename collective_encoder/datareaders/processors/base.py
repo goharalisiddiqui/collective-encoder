@@ -1,5 +1,5 @@
 from abc import ABC
-from typing import List, Tuple, Any, Dict, Union
+from typing import Any, Dict, List, Tuple, Type, Union
 import numpy as np
 import torch
 
@@ -19,10 +19,11 @@ class BaseDataProcessor(CEModule, ABC):
     _REQUIRED_ARGS = []
     _OPTIONAL_ARGS = {}
     
-    def get_dataset_wrapper(self, 
-        dataset_cls: BaseDataset, 
-        dataset_args: Dict[str, Any]
-        ) -> BaseDataset:
+    def get_dataset_wrapper(
+        self,
+        dataset_cls: Type[BaseDataset],
+        dataset_args: Dict[str, Any],
+    ) -> Type[BaseDataset]:
         """
         Return a dataset wrapper class for the processed data.
         By default, it returns a simple wrapper that inherits from the provided dataset class.

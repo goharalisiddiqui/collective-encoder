@@ -586,7 +586,7 @@ class HeterogeneousCoordinatesDataModule(CoordinatesDataModule):
             self.log_info(
                 f"Reading trajectory for species {i} ({self.species_names[i]}, id={self.species_ids[i]})..."
             )
-            trajs_i, labels_i = dr.read_trajectory(
+            trajs_i, labels_i = dr.read(
                 indices=split_indices,
                 labeler_type=lbl_type,
                 labeler_args=lbl_args,
@@ -606,6 +606,7 @@ class HeterogeneousCoordinatesDataModule(CoordinatesDataModule):
                 f"Finished reading species {i} ({sname}, id={sid}): "
                 f"split frame counts={[len(s) for s in trajs_i]}"
             )
+            dr.release_memory()
 
         # Build unified label list across all species
         all_label_names: List[str] = []
@@ -745,6 +746,7 @@ class HeterogeneousCoordinatesDataModule(CoordinatesDataModule):
             f"Test: {len(self.test_data)}, Predict: {len(self.predict_data)}"
         )
         self._check_batch_sizes()
+        self.release_reader_memory()
 
     # ----------------------------------------------------------------------
     # Multi-Species Topology & Metadata Accessors

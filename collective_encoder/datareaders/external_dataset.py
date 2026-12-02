@@ -318,6 +318,35 @@ class ExternalDatasetReaderBase(TrajectoryReaderBase, ABC):
         """
         return sum(m["n_frames"] for m in self.molecules_data)
 
+    def release_memory(self) -> None:
+        super().release_memory()
+        self.raw_data = None
+        if hasattr(self, "raw_data_list"):
+            self.raw_data_list = []
+        if hasattr(self, "universes"):
+            for u in self.universes:
+                try:
+                    if u is not None and hasattr(u, "trajectory") and hasattr(u.trajectory, "close"):
+                        u.trajectory.close()
+                except Exception:
+                    pass
+            self.universes = []
+        if hasattr(self, "molecules_data"):
+            for m in self.molecules_data:
+                u = m.get("u", None)
+                if u is not None:
+                    try:
+                        if hasattr(u, "trajectory") and hasattr(u.trajectory, "close"):
+                            u.trajectory.close()
+                    except Exception:
+                        pass
+                m["raw_data"] = None
+                m["u"] = None
+                m["mol"] = None
+        self.log_debug(
+            f"Released external dataset raw arrays and Universes from {type(self).__name__}."
+        )
+
     def _initialize_labeler(self,
                           labeler_type: str,
                           labeler_args: dict,
@@ -351,22 +380,26 @@ class ExternalDatasetReaderBase(TrajectoryReaderBase, ABC):
             return 1
         return max(probe) - min(probe) + 1
 
-    def read_trajectory(
+    def read(
         self,
         indices: List[List[int]],
-        labeler_type: str = 'Dummy',
-        labeler_args: Dict[str, Union[str, float, List[int]]] = {},
-    ) -> Tuple[Tuple[List[ase.Atoms]], Tuple[List[List[float]]]]:
+        labeler_type: str = "DUMMY",
+        labeler_args: Optional[Dict[str, Any]] = None,
+        **kwargs,
+    ) -> Tuple[Tuple[List[ase.Atoms], ...], Tuple[Any, ...]]:
         """
         Read the requested frames and compute labels across one or multiple molecules.
+
         When multiple molecules are configured, each sequence/sample in ``indices``
         randomly selects one of the loaded molecules and reads its consecutive frames
         from that molecule's trajectory.
         """
-        if labeler_type is None:
+        if labeler_type in (None, "Dummy"):
             labeler_type_resolved = "DUMMY"
         else:
             labeler_type_resolved = labeler_type
+        if labeler_args is None:
+            labeler_args = {}
         if labeler_type_resolved not in self._COMPATIBLE_LABELERS:
             raise ValueError(
                 f"Labeler type '{labeler_type_resolved}' is not compatible with this data reader. "
@@ -388,7 +421,7 @@ class ExternalDatasetReaderBase(TrajectoryReaderBase, ABC):
         seq_span = self._get_processor_sequence_span()
         n_molecules = len(self.molecules_data)
         self.log_debug(
-            f"ExternalDatasetReaderBase.read_trajectory: labeler='{labeler_type_resolved}', "
+            f"ExternalDatasetReaderBase.read: labeler='{labeler_type_resolved}', "
             f"labeler_args={labeler_args}, label_list={self.label_list}, "
             f"seq_span={seq_span}, n_molecules={n_molecules}"
         )

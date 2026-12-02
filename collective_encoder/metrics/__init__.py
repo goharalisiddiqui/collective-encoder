@@ -13,9 +13,12 @@ from .base import CEMetricBase
 define_kind("metrics", CEMetricBase)
 
 _BUILTINS = {
-    "MAE":     ("collective_encoder.metrics.mae",    "CEMetricMAE"),
+    "MAE": ("collective_encoder.metrics.mae", "CEMetricMAE"),
+    "CEMetricMAE": ("collective_encoder.metrics.mae", "CEMetricMAE"),
     "MAE_DICT": ("collective_encoder.metrics.mae_dict", "CEMetricMAEDict"),
-    "KLD":     ("collective_encoder.metrics.kld",    "CEMetricKLD"),
+    "CEMetricMAEDict": ("collective_encoder.metrics.mae_dict", "CEMetricMAEDict"),
+    "KLD": ("collective_encoder.metrics.kld", "CEMetricKLD"),
+    "CEMetricKLD": ("collective_encoder.metrics.kld", "CEMetricKLD"),
 }
 
 for _name, (_source, _attr) in _BUILTINS.items():

@@ -104,11 +104,23 @@ class AEBase(CENetBase, ABC):
         return self.datapoint_shape[0]
     
     def _validate_norm_sizes(self, Mean, Range):
-        if Mean.numel() != np.prod(self.encoder_network[1:]):
-            self.raise_error(f"Mean and Range buffers must have the same number" 
-                             f" of elements as the input features. Got Mean shape:"
-                             f" {Mean.shape}, Range shape: {Range.shape},"
-                             f" input shape: {self.encoder_network[1:].shape}")
+        expected_numel = int(np.prod(self.datapoint_shape))
+        if Mean.numel() != expected_numel:
+            self.raise_error(
+                f"Mean and Range buffers must have the same number of elements "
+                f"as the input features. Got Mean shape: {Mean.shape}, "
+                f"Range shape: {Range.shape}, datapoint_shape: {self.datapoint_shape}"
+            )
+
+    def forward(self, data):
+        meta = {}
+        latent, meta_latent = self._encode(data)
+        latent, meta_sample = self.latent_to_decoder_input(latent)
+        output, meta_dec = self._decode(latent)
+        meta.update(meta_latent)
+        meta.update(meta_dec)
+        meta.update(meta_sample)
+        return output, latent, meta
 
     def _normalize(self, x: torch.Tensor) -> torch.Tensor:
         mean_expanded = self.Mean.view(1, *(x.shape[1:])).expand(x.shape)

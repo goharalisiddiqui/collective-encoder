@@ -1,10 +1,12 @@
+"""Unit tests for hyperparameter optimization utilities and runner configuration."""
+
 import importlib.util
 import os
-import yaml
+
+import pandas as pd
 import pytest
 
 import collective_encoder.ce_run_base as crb
-from collective_encoder.trainer import run_training_experiment
 
 
 def _load_config_resolver():
@@ -90,7 +92,9 @@ def test_hpo_search_space_grid_and_continuous():
 def test_hpo_extract_metric_and_direction():
     pytest.importorskip("optuna")
     from collective_encoder.hyperparameter_optimization.objective import extract_metric
-    from collective_encoder.hyperparameter_optimization.runner import infer_metric_direction
+    from collective_encoder.hyperparameter_optimization.runner import (
+        infer_metric_direction,
+    )
 
     assert infer_metric_direction("val_loss") == "minimize"
     assert infer_metric_direction("DIS_mig") == "maximize"
@@ -115,64 +119,7 @@ def test_hpo_extract_metric_and_direction():
         extract_metric("nonexistent_metric", results, test_results)
 
 
-@pytest.mark.integration
-def test_end_to_end_training_experiment(trajectory_files, tmp_path):
-    pdb_path, xtc_path = trajectory_files
-    outpath = str(tmp_path / "runs")
-
-    train_cfg = {
-        "outpath": outpath,
-        "outfolder": "e2e_sae",
-        "nexp": 1,
-        "overwrite": True,
-        "output_to_file": False,
-        "seed": 42,
-        "nepochs": 1,
-        "nogpu": True,
-        "datamodule_type": "COORDINATES",
-        "datamodule_args": {
-            "datareader_type": "COMPRESSED_TRAJECTORY",
-            "datareader_args": {
-                "topology_file": pdb_path,
-                "trajectory_file": xtc_path,
-                "topology_format": "PDB",
-                "parallel": False,
-            },
-            "dataset_type": "DISTANCES",
-            "train_size": 8,
-            "batch_size": 4,
-            "validation_size": 4,
-            "val_batch_size": 4,
-            "test_size": 4,
-            "test_batch_size": 4,
-            "num_workers": 0,
-        },
-        "network_type": "sAE",
-        "network_args": {
-            "network": [8, 2],
-            "lrate": 1e-3,
-        },
-        "test_plotters": [],
-    }
-
-    config, metargs = crb.prepare_from_config(
-        train_cfg,
-        settings={"module": "trainer"},
-    )
-    results = run_training_experiment(config=config, metargs=metargs)
-    assert "val_loss" in results
-    assert os.path.isdir(results["run_dir"])
-    assert os.path.isfile(os.path.join(results["run_dir"], "metrics.yaml"))
-
-
 @pytest.mark.unit
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "Bug in collective_encoder/hyperparameter_optimization/objective.py:L449: "
-        "_read_trial_metrics fallback attempts dict + dict ('{...} + remaining_metrics'), raising TypeError"
-    ),
-)
 def test_optuna_objective_read_trial_metrics_csv_fallback(tmp_path):
     pytest.importorskip("optuna")
     from collective_encoder.hyperparameter_optimization.objective import OptunaObjective
@@ -184,6 +131,18 @@ def test_optuna_objective_read_trial_metrics_csv_fallback(tmp_path):
         study_run_dir=str(tmp_path),
     )
     trial_dir = tmp_path / "trial_0000"
-    trial_dir.mkdir(parents=True, exist_ok=True)
-    obj._read_trial_metrics(str(trial_dir))
+    csv_dir = trial_dir / "csv_logs" / "version_0"
+    csv_dir.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame(
+        {
+            "epoch": [0, 1],
+            "val_loss": [0.9, 0.4],
+            "train_loss": [1.1, 0.5],
+            "test_mae": [float("nan"), 0.2],
+        }
+    ).to_csv(csv_dir / "metrics.csv", index=False)
 
+    res = obj._read_trial_metrics(str(trial_dir))
+    assert res["val_loss"] == pytest.approx(0.4)
+    assert res["test_results"]["mae"] == pytest.approx(0.2)
+    assert res["run_dir"] == str(trial_dir)

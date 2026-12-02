@@ -227,12 +227,13 @@ class BondGraphEncoderDecoder(CENetBase):
     # Graph-specific normalization (cannot be shared: operates on PyG Data)
     # ------------------------------------------------------------------
 
-    def _normalize(self, data):
+    def _normalize(self, x):
         """Normalize node and edge attributes of a PyG Data object in-place.
 
         Concatenated ``Mean``/``Range`` buffers are split by node/edge dimension.
-        Skips if already normalized (tracked via ``data._normalized``).
+        Skips if already normalized (tracked via ``x._normalized``).
         """
+        data = x
         if not self.normIn:
             return data
         if not self.normSet:
@@ -269,8 +270,9 @@ class BondGraphEncoderDecoder(CENetBase):
         setattr(data, '_normalized', True)
         return data
 
-    def _denormalize(self, data):
+    def _denormalize(self, x):
         """Inverse of :meth:`normalize` for a Data object."""
+        data = x
         if not self.normIn:
             return data
         if not self.normSet:

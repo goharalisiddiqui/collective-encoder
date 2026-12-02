@@ -58,12 +58,14 @@ class CoordinatesDataModule(BaseDataModule):
     _IDENTIFIER = "COORDINATES"
     _COMPATIBLE_DATAREADERS = ["COMPRESSED_TRAJECTORY", "XTC", "MD17"]
     _COMPATIBLE_DATASETS = [
-        "DISTANCES", 
-        "POSITIONS", 
+        "DISTANCES",
+        "POSITIONS",
+        "DEFAULT",
         "BONDGRAPH",
         "BONDGRAPH_LATENT",
-        "SOAP", 
-        "SOAP_PS"
+        "SOAP",
+        "SOAP_PS",
+        "SOAP_POWER_SPECTRUM",
     ]
     
     _REQUIRED_ARGS = BaseDataModule._REQUIRED_ARGS + [
@@ -80,6 +82,7 @@ class CoordinatesDataModule(BaseDataModule):
         "test_full_dataset": False,
         "sequential": False,
         "max_datapoints": None,
+        "max_frames": None,  # Deprecated alias for max_datapoints
         "data_analysers": None,
     })
 
@@ -89,6 +92,19 @@ class CoordinatesDataModule(BaseDataModule):
                  ):
         self.save_hyperparameters()
         super().__init__(args, **kwargs)
+
+        if self.max_frames is not None:
+            if self.max_datapoints is None:
+                self.log_warn(
+                    "Argument 'max_frames' is deprecated in CoordinatesDataModule; "
+                    "please use 'max_datapoints' instead."
+                )
+                self.max_datapoints = self.max_frames
+            else:
+                self.log_warn(
+                    "Both 'max_datapoints' and deprecated 'max_frames' were provided; "
+                    "using 'max_datapoints'."
+                )
 
         if self.datareader_args is None:
             self.datareader_args = {}
@@ -225,7 +241,7 @@ class CoordinatesDataModule(BaseDataModule):
 
         # Read trajectory data
         self.log_info("Reading trajectory data and labels...")
-        trajs, labels = self.datareader.read_trajectory(
+        trajs, labels = self.datareader.read(
             indices=[self.train_indices, self.val_indices, self.test_indices, self.predict_indices],
             labeler_type=self.labeler_type,
             labeler_args=self.labeler_args,
@@ -306,6 +322,7 @@ class CoordinatesDataModule(BaseDataModule):
 
         # Check batch sizes
         self._check_batch_sizes()
+        self.release_reader_memory()
 
     # Coordinate-specific methods
     def get_atns(self):

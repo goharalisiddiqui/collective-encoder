@@ -39,11 +39,13 @@ class ColvarDataset(Dataset, BaseDataset):
         self,
         structures: Union[np.ndarray, List[np.ndarray]],
         labels: Union[np.ndarray, List[np.ndarray]],
+        args: Dict[str, Union[float, int, str]] = None,
         dataset_args: Dict[str, Union[float, int, str]] = None,
         **kwargs,
     ):
         Dataset.__init__(self)
-        BaseDataset.__init__(self, dataset_args=dataset_args, **kwargs)
+        resolved_args = args if args is not None else dataset_args
+        BaseDataset.__init__(self, args=resolved_args, **kwargs)
 
         # structures: 2-D array (n_frames, n_features) or list of 1-D arrays
         if isinstance(structures, np.ndarray) and structures.ndim == 2:
@@ -82,6 +84,12 @@ class ColvarDataset(Dataset, BaseDataset):
             Tuple of `(features, labels)` as PyTorch tensors.
         """
         return self.data[index], self.labels[index]
+
+    def get_data(self):
+        return (
+            np.array([d.detach().cpu().numpy() for d in self.data]),
+            np.array([l.detach().cpu().numpy() for l in self.labels]),
+        )
 
     def get_norm_data(self) -> np.ndarray:
         """

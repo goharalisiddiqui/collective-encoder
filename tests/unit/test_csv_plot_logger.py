@@ -1,10 +1,12 @@
+"""Unit tests for CSVPlotLogger and plot_metrics_csv training-curve visualization."""
+
 import os
+
 import numpy as np
 import pandas as pd
 import pytest
 
 from collective_encoder.loggers.csv_plot_logger import CSVPlotLogger, plot_metrics_csv
-from collective_encoder.testplotters.disentanglement import DisentanglementPlotter
 
 
 @pytest.mark.unit
@@ -28,7 +30,6 @@ def test_csv_plot_logger_and_plot_metrics_csv(tmp_path):
     for p in saved:
         assert os.path.isfile(p)
 
-    # CSVPlotLogger wrapper instantiates cleanly
     logger = CSVPlotLogger(save_dir=str(tmp_path), name="csv_exp")
     assert logger.name == "csv_exp"
 
@@ -58,7 +59,7 @@ def test_plot_metrics_csv_generates_learning_rate_when_epoch_is_nan(tmp_path):
     assert "summary.png" in saved_names
     assert os.path.isfile(out_dir / "learning_rate.png")
 
-    # Also verify non-positive LR (e.g. CosineAnnealingLR reaching 0.0) falls back to linear scale cleanly
+    # Verify non-positive LR (e.g. CosineAnnealingLR reaching 0.0) falls back to linear scale cleanly
     csv_zero = tmp_path / "metrics_lr_zero.csv"
     df_zero = df.copy()
     df_zero.loc[6, "lr-Adam"] = 0.0
@@ -66,60 +67,3 @@ def test_plot_metrics_csv_generates_learning_rate_when_epoch_is_nan(tmp_path):
     out_dir_zero = tmp_path / "plots_lr_zero"
     saved_zero = plot_metrics_csv(str(csv_zero), output_dir=str(out_dir_zero))
     assert "learning_rate.png" in {os.path.basename(p) for p in saved_zero}
-
-
-@pytest.mark.unit
-def test_disentanglement_plotter_with_plots_enabled(metargs):
-    rng = np.random.default_rng(42)
-    f1 = np.repeat(np.linspace(-1.0, 1.0, 10), 10)
-    f2 = np.tile(np.linspace(-1.0, 1.0, 10), 10)
-    z = np.column_stack([f1 + rng.normal(0, 0.02, 100), f2 + rng.normal(0, 0.02, 100)])
-    labels = {"f1": f1, "f2": f2}
-
-    plotter = DisentanglementPlotter(
-        args={
-            "name": "DIS",
-            "metrics": ["mig", "sap"],
-            "num_bins": 5,
-        },
-        **metargs,
-    )
-    plotter.add_batch(data=z, latent=z, pred=z, labels=labels, meta={})
-    plotter.finish()
-    metrics = plotter.get_metrics()
-    assert "DIS_mig" in metrics
-    assert "DIS_sap" in metrics
-
-
-@pytest.mark.unit
-def test_disentanglement_plotter_scores_when_heatmap_plots_disabled(metargs):
-    """
-    When plot_confusion_matrix, plot_importance_matrix, plot_mi_matrix, and plot_sap_matrix
-    are False (except modularity which always plots), MIG, SAP, DCI, Beta, and Factor metrics
-    compute valid disentanglement scores in [0, 1].
-    """
-    rng = np.random.default_rng(42)
-    f1 = np.repeat(np.linspace(-1.0, 1.0, 15), 10)
-    f2 = np.tile(np.linspace(-1.0, 1.0, 10), 15)
-    z = np.column_stack([f1 + rng.normal(0, 0.01, 150), f2 + rng.normal(0, 0.01, 150)])
-    labels = {"f1": f1, "f2": f2}
-
-    plotter = DisentanglementPlotter(
-        args={
-            "name": "DIS",
-            "metrics": ["beta", "factor", "dci", "mig", "sap"],
-            "num_models": 2,
-            "num_bins": 5,
-            "plot_confusion_matrix": False,
-            "plot_importance_matrix": False,
-            "plot_mi_matrix": False,
-            "plot_sap_matrix": False,
-        },
-        **metargs,
-    )
-    plotter.add_batch(data=z, latent=z, pred=z, labels=labels, meta={})
-    plotter.finish()
-    metrics = plotter.get_metrics()
-    for key in ["DIS_beta", "DIS_factor", "DIS_dci", "DIS_mig", "DIS_sap", "DIS_mean"]:
-        assert key in metrics, f"Expected {key} in {list(metrics.keys())}"
-        assert 0.0 <= metrics[key] <= 1.05

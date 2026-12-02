@@ -129,18 +129,18 @@ class VAE(AEBase):
         lines = ["Avg. Sigma per LD:"] + [f"  LD {i}: {ld_mean[i]}" for i in range(len(ld_mean))]
         self.log_msg("\n".join(lines))
 
-    def get_latent(self, data_x):
-        data_x = self.normalize(data_x)
-        (latent_mu, latent_logvar), _ = self.encoder(data_x)
+    def get_latent(self, data):
+        data = self.normalize(data)
+        (latent_mu, latent_logvar), _ = self.encoder(data)
         return latent_mu.detach().cpu().numpy(), latent_logvar.detach().cpu().numpy()
 
-    def get_latent_mean(self, data_x):
+    def get_latent_mean(self, data):
         """
         Return the posterior latent mean array for the given input data.
 
         Parameters
         ----------
-        data_x : torch.Tensor
+        data : torch.Tensor
             Raw input feature tensor.
 
         Returns
@@ -148,7 +148,7 @@ class VAE(AEBase):
         numpy.ndarray
             Latent mean array of shape ``(N, latent_dim)`` on CPU.
         """
-        return self.get_latent(data_x)[0]
+        return self.get_latent(data)[0]
 
     def get_latent_names(self):
         return "mu_latent", "logvar_latent"
@@ -180,12 +180,13 @@ class sVAE(VAE):
                  args: Dict[str, Any] = None,
                  **kwargs
                  ):
+        args = dict(args) if args is not None else {}
         network = args.pop('network', None)
         if network is not None:
             args['encoder_network'] = network
             args['decoder_network'] = network[:-1][::-1]
         elif 'encoder_network' not in args or 'decoder_network' not in args:
-            raise ValueError("Argument 'network' is required for sDVAE")
+            raise ValueError("Argument 'network' is required for sVAE")
         super().__init__(args=args, **kwargs)
 
 # ------------------------------------------------------------------

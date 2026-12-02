@@ -1,4 +1,4 @@
-from abc import ABC
+from abc import ABC, abstractmethod
 from typing import Dict, List, Any, Optional
 
 import numpy as np
@@ -36,6 +36,7 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
         - ``predict_batch_size`` (int, optional): Batch size for prediction (default ``0``).
         - ``norm_type`` (str, optional): Normalization type, ``'standard'`` or ``'minmax'`` (default ``'standard'``).
         - ``num_workers`` (int, optional): Number of DataLoader worker processes (default ``1``).
+        - ``persistent_workers`` (bool, optional): Whether to keep DataLoader worker processes alive across epochs when ``num_workers > 0`` (default ``True``).
         - ``data_analysers`` (list of dict, optional): Analyser specifications run after data preparation (default ``None``).
     **kwargs : Any
         Additional runtime metadata keyword arguments forwarded to
@@ -56,6 +57,7 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
         'predict_batch_size': 0,
         'norm_type': 'standard',
         'num_workers': 1,
+        'persistent_workers': True,
         "data_analysers": None,
     }
 
@@ -114,6 +116,37 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
         # Dataloader class to be set by subclasses
         self.dl_cls = None
         self.check_module_compatibility()
+
+    def _prepare_readers(self) -> None:
+        """
+        Optional lifecycle hook for initializing one or more data readers.
+
+        Subclasses may override this hook (or implement single-/multi-reader
+        helpers) to prepare their underlying :class:`BaseDataReader` instances
+        before index calculation and dataset creation.
+        """
+        pass
+
+    @abstractmethod
+    def _calculate_indices(self) -> None:
+        """
+        Compute dataset split indices (train, val, test, predict).
+
+        Subclasses must implement this method to populate split indices prior
+        to reading datapoints and constructing dataset splits.
+        """
+        raise NotImplementedError("Subclasses must implement _calculate_indices")
+
+    @abstractmethod
+    def _create_datasets(self) -> None:
+        """
+        Read datapoints and instantiate train, validation, test, and predict datasets.
+
+        Subclasses must implement this method to populate ``train_data``,
+        ``val_data``, ``test_data``, ``predict_data``, ``datapoint_shape``,
+        ``label_list``, and ``dl_cls``.
+        """
+        raise NotImplementedError("Subclasses must implement _create_datasets")
     
     def ext_analyse_data(
         self,
@@ -302,8 +335,35 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
         data_to_normalize = data_to_normalize.reshape(data_to_normalize.shape[0], -1)  # Flatten if necessary
         self.target_scaler.fit(data_to_normalize)
 
+    def release_reader_memory(self) -> None:
+        """
+        Release heavy in-memory trajectory buffers held by attached datareaders.
+
+        Invokes ``release_memory()`` on every unique datareader referenced by
+        ``self.datareaders`` or ``self.datareader`` while preserving lightweight
+        topology and schema metadata.
+        """
+        seen = set()
+        readers = []
+        if hasattr(self, "datareaders") and self.datareaders:
+            readers.extend(self.datareaders)
+        if hasattr(self, "datareader") and self.datareader is not None:
+            readers.append(self.datareader)
+        for dr in readers:
+            if dr is None or id(dr) in seen:
+                continue
+            seen.add(id(dr))
+            if hasattr(dr, "release_memory"):
+                dr.release_memory()
+
     # Common dataloader methods
-    def get_dataloader(self, data, batch_size, shuffle=False):
+    def get_dataloader(
+        self,
+        data,
+        batch_size,
+        shuffle: bool = False,
+        persistent_workers: Optional[bool] = None,
+    ):
         """
         Create a DataLoader for the given dataset using ``self.dl_cls`` or PyTorch's default.
 
@@ -315,30 +375,32 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
             Number of samples per batch.
         shuffle : bool, optional
             Whether to shuffle samples each epoch. Defaults to ``False``.
+        persistent_workers : bool, optional
+            Whether to keep worker processes alive across epochs when
+            ``self.num_workers > 0``. When ``None``, defaults to
+            ``self.persistent_workers`` (``True``). Always forced to ``False``
+            when ``self.num_workers == 0``.
 
         Returns
         -------
         torch.utils.data.DataLoader
             Configured DataLoader instance (or an instance of ``self.dl_cls``).
         """
-        if self.dl_cls is None:
-            return torch.utils.data.DataLoader(
-                data,
-                batch_size=batch_size,
-                shuffle=shuffle,
-                drop_last=True,
-                num_workers=self.num_workers,
-                pin_memory=True
-            )
-        else:
-            return self.dl_cls(
-                data,
-                batch_size=batch_size,
-                shuffle=shuffle,
-                drop_last=True,
-                num_workers=self.num_workers,
-                pin_memory=True
-            )
+        use_persistent = (
+            bool(getattr(self, "persistent_workers", True))
+            if persistent_workers is None
+            else bool(persistent_workers)
+        ) and self.num_workers > 0
+        loader_cls = torch.utils.data.DataLoader if self.dl_cls is None else self.dl_cls
+        return loader_cls(
+            data,
+            batch_size=batch_size,
+            shuffle=shuffle,
+            drop_last=True,
+            num_workers=self.num_workers,
+            pin_memory=torch.cuda.is_available(),
+            persistent_workers=use_persistent,
+        )
 
     def train_dataloader(self):
         """
@@ -415,7 +477,9 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
             all_data = torch.utils.data.ConcatDataset([all_data, self.test_data])
         if self.predict_data is not None and len(self.predict_data) > 0:
             all_data = torch.utils.data.ConcatDataset([all_data, self.predict_data])
-        return self.get_dataloader(all_data, len(all_data), shuffle=False)
+        return self.get_dataloader(
+            all_data, len(all_data), shuffle=False, persistent_workers=False
+        )
 
     def get_full_batch(self):
         """

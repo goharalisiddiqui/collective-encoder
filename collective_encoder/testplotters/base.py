@@ -20,7 +20,7 @@ class BaseTestPlotter(BasePlotter, ABC):
         Additional keyword arguments (e.g. for `CEModule`).
     """
 
-    _IDENTIFIER = ""
+    _IDENTIFIER = "BASE_TEST_PLOTTER"
     _OPTIONAL_ARGS = BasePlotter._OPTIONAL_ARGS | {
         'data_selection': None,  
         'labels_selection': None,

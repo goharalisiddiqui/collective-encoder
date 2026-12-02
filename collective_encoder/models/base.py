@@ -6,6 +6,7 @@ import torch
 import torch.nn as nn
 from torch_geometric.data import Data
 
+from collective_encoder import TENSOR_PRECISION
 from collective_encoder.common.module import CEModule
 from collective_encoder.metrics.mae import CEMetricMAE
 from collective_encoder.common.registry import get_module
@@ -90,8 +91,8 @@ class CEModelBase(nn.Module, CEModule, ABC):
 
         # Defined here so checkpoints can be loaded seamlessly
         norm_len = self.get_norm_len()
-        self.register_buffer("Mean", torch.zeros(norm_len))
-        self.register_buffer("Range", torch.ones(norm_len))
+        self.register_buffer("Mean", torch.zeros(norm_len, dtype=TENSOR_PRECISION))
+        self.register_buffer("Range", torch.ones(norm_len, dtype=TENSOR_PRECISION))
 
         self.test_metrics = {
             "mae": CEMetricMAE({}, **kwargs),
@@ -144,8 +145,9 @@ class CEModelBase(nn.Module, CEModule, ABC):
         """
         dm = datamodule
         if dm is None:
-            if hasattr(self, "trainer") and self.trainer and hasattr(self.trainer, "datamodule") and self.trainer.datamodule:
-                dm = self.trainer.datamodule
+            trainer = getattr(self, "_trainer", None)
+            if trainer is not None and getattr(trainer, "datamodule", None) is not None:
+                dm = trainer.datamodule
             elif hasattr(self, "datamodule") and self.datamodule:
                 dm = self.datamodule
             else:
@@ -366,6 +368,7 @@ class CEModelBase(nn.Module, CEModule, ABC):
         """
         return latent, {}
 
+    @abstractmethod
     def forward(self, data) -> Tuple[Optional[torch.Tensor], torch.Tensor, dict]:
         """
         Compute and return the forward pass output for a given batch.
@@ -378,19 +381,17 @@ class CEModelBase(nn.Module, CEModule, ABC):
         Returns
         -------
         tuple
-            (output_tensor, latent_tensor, metadata_dict).
+            A 3-tuple ``(output, latent, meta)`` where ``output`` is the
+            reconstruction/prediction (or ``None`` for encoder-only models),
+            ``latent`` is the latent representation tensor, and ``meta`` is a
+            metadata dictionary.
+
+        Raises
+        ------
+        NotImplementedError
+            If not implemented by a subclass.
         """
-        meta = {}
-
-        latent, meta_latent = self._encode(data)
-        latent, meta_sample = self.latent_to_decoder_input(latent)
-        output, meta_dec = self._decode(latent)
-
-        meta.update(meta_latent)
-        meta.update(meta_dec)
-        meta.update(meta_sample)
-
-        return output, latent, meta
+        raise NotImplementedError("Subclasses must implement forward method")
 
     def get_latent(self, data: torch.Tensor) -> torch.Tensor:
         """
@@ -505,8 +506,9 @@ class CEModelBase(nn.Module, CEModule, ABC):
         """
         dm = datamodule
         if dm is None:
-            if hasattr(self, "trainer") and self.trainer and hasattr(self.trainer, "datamodule") and self.trainer.datamodule:
-                dm = self.trainer.datamodule
+            trainer = getattr(self, "_trainer", None)
+            if trainer is not None and getattr(trainer, "datamodule", None) is not None:
+                dm = trainer.datamodule
             elif hasattr(self, "datamodule") and self.datamodule:
                 dm = self.datamodule
 
@@ -610,14 +612,14 @@ class CEModelBase(nn.Module, CEModule, ABC):
                     self.log(f"{stage}_{name}", result.detach(), prog_bar=(stage == "train"),
                              on_step=(stage == "train"), on_epoch=True, batch_size=batch_size)
                 elif stage == "test":
-                    self.log_warning(f"Metric '{name}' returned a non-scalar result during testing. Skipping logging for this metric.")
+                    self.log_warn(f"Metric '{name}' returned a non-scalar result during testing. Skipping logging for this metric.")
                 for key, value in result_meta.items():
                     if isinstance(value, (int, float)) or (isinstance(value, torch.Tensor) and value.numel() == 1):
                         self.log(f"{stage}_{name}_{key}", value,
                                  prog_bar=False, on_step=(stage == "train"), on_epoch=True, batch_size=batch_size)
                     elif stage == "test":
-                        self.log_warning(f"Metric '{name}' returned a non-scalar meta value for key '{key}' during testing. "
-                                         "Skipping logging for this meta value.")
+                        self.log_warn(f"Metric '{name}' returned a non-scalar meta value for key '{key}' during testing. "
+                                      "Skipping logging for this meta value.")
             if stage == "test":
                 # Add 'test_' prefix to test meta to avoid name collisions with training/validation metrics
                 result_meta = {f"test_{key}": value for key, value in result_meta.items()}

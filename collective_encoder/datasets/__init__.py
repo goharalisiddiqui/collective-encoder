@@ -20,6 +20,7 @@ _BUILTINS = {
     "BONDGRAPH_LATENT": ("collective_encoder.datasets.bondgraph_latent", "BondGraphLatentDataset"),
     "SOAP": ("collective_encoder.datasets.soap", "SOAPDataset"),
     "SOAP_PS": ("collective_encoder.datasets.soap_ps", "SoapPowerSpectrumDataset"),
+    "SOAP_POWER_SPECTRUM": ("collective_encoder.datasets.soap_ps", "SoapPowerSpectrumDataset"),
     "COLVAR": ("collective_encoder.datasets.colvar", "ColvarDataset"),
 }
 

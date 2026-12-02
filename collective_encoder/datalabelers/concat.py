@@ -75,12 +75,9 @@ class ConcatLabeler(BaseLabeler):
             child_instance = labeler_cls(args=child_args, **child_kwargs)
             self.child_labelers.append(child_instance)
 
-    def reinitialize(self, *args, **kwargs) -> None:
-        """
-        Reinitialize all child labelers with the provided arguments.
-        """
+    def reinitialize(self, **args) -> None:
         for child in self.child_labelers:
-            child.reinitialize(*args, **kwargs)
+            child.reinitialize(**args)
 
     def get_label_names(self) -> List[str]:
         """

@@ -1,5 +1,5 @@
 from abc import ABC, abstractmethod
-from typing import List, Dict, Any
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from collective_encoder.common.module import CEModule
 from collective_encoder.datalabelers.base import BaseLabeler
@@ -57,6 +57,17 @@ class BaseDataReader(CEModule, ABC):
             List of initialized data processor instances.
         """
         return self.processors
+
+    def release_memory(self) -> None:
+        """
+        Release heavy in-memory trajectory buffers (e.g., MDAnalysis universes
+        and raw array datasets) once dataset extraction is complete.
+
+        Subclasses should override this method to drop large in-memory objects
+        while preserving lightweight topology and schema metadata such as atom
+        numbers, bonds, element symbols, label names, and frame counts.
+        """
+        return None
     
     def _add_processors(self):
         """
@@ -110,9 +121,13 @@ class BaseDataReader(CEModule, ABC):
             If the number of successfully read frames is below
             ``len(indices) * (1 - self.non_readability_tolerance)``.
         """
-        split = ['train', 'val', 'test', 'predict'][idx] if idx <= 4 else \
-                    f'Sequence {idx}' if idx is not None \
-                        else "Unknown"
+        split_names = ['train', 'val', 'test', 'predict']
+        if idx is None:
+            split = "Unknown"
+        elif 0 <= idx < len(split_names):
+            split = split_names[idx]
+        else:
+            split = f'Sequence {idx}'
         if failed_indices:
             self.warn(
                 f"[{split}] {len(failed_indices)} frame(s) could not be read "
@@ -128,21 +143,34 @@ class BaseDataReader(CEModule, ABC):
             )
 
     @abstractmethod
-    def read(self,
-            labeler_type: str,
-            labeler_args: dict,
-            **kwargs):
+    def read(
+        self,
+        indices: List[List[int]],
+        labeler_type: str = "DUMMY",
+        labeler_args: Optional[Dict[str, Any]] = None,
+        **kwargs,
+    ) -> Tuple[Sequence[Any], Sequence[Any]]:
         """
-        Abstract method to read the trajectory data and compute labels.
+        Read requested datapoint index splits and compute corresponding labels.
 
         Parameters
         ----------
-        labeler_type : str
-            The type of labeler to use for computing labels.
-        labeler_args : dict
-            Arguments to pass to the labeler for label computation.
-        **kwargs
-            Additional keyword arguments for reading the trajectory.
+        indices : list of list of int
+            List of index sequences to read (e.g., train, val, test, predict splits).
+        labeler_type : str, optional
+            Registered labeler identifier used to compute target labels.
+            Defaults to ``"DUMMY"``.
+        labeler_args : dict, optional
+            Configuration dictionary forwarded to the labeler. Defaults to ``None``.
+        **kwargs : Any
+            Optional reader-specific keyword arguments.
+
+        Returns
+        -------
+        tuple of (Sequence, Sequence)
+            A 2-tuple ``(data_splits, label_splits)`` where each sequence has the
+            same length as ``indices`` and contains the extracted datapoints and
+            corresponding labels for each split.
 
         Raises
         ------
@@ -151,7 +179,6 @@ class BaseDataReader(CEModule, ABC):
         """
         raise NotImplementedError("Subclasses must implement read method")
 
-    
     def get_total_datapoints(self) -> int:
         """
         Get the total number of datapoints the datareader can generate.
@@ -163,7 +190,7 @@ class BaseDataReader(CEModule, ABC):
         """
         total = self.get_total_frames()
         for processor in self.get_processors():
-            total = processor.adjust_total_frames(total)
+            total = processor.adjust_total_datapoints(total)
         return total
 
     @abstractmethod

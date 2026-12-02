@@ -85,7 +85,7 @@ class SimpleDataAnalyser(BaseDataAnalyser):
     """
 
     _IDENTIFIER = "SIMPLE"
-    _COMPATIBLE_DATASET_TYPES = ["DISTANCES", "POSITIONS"]
+    _COMPATIBLE_DATASET_TYPES = ["DISTANCES", "POSITIONS", "DEFAULT", "COLVAR"]
     _OPTIONAL_ARGS = BaseDataAnalyser._OPTIONAL_ARGS | {
         "plots_hist_cb": [],
         "plot_histograms": False,

@@ -53,6 +53,7 @@ class sDVAE(DVAE):
                  args: Dict[str, Any] = None,
                  **kwargs
                  ):
+        args = dict(args) if args is not None else {}
         network = args.pop('network', None)
         if network is not None:
             args['encoder_network'] = network

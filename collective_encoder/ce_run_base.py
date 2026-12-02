@@ -1,3 +1,4 @@
+import gc
 import logging
 import shutil
 _log = logging.getLogger(__name__)
@@ -29,7 +30,8 @@ warnings.filterwarnings("ignore", ".*does not have many workers.*")
 torch.set_default_dtype(TENSOR_PRECISION)
 _COMMON_REQUIRED_KEYS = ['outpath', 'outfolder', 'nexp', 'overwrite', 'output_to_file']
 _OVERRIDABLE_DMOD_ARGS = ['batch_size', 'val_batch_size', 
-                         'num_workers', 'test_batch_size']
+                         'num_workers', 'test_batch_size',
+                         'persistent_workers']
 _VALID_MODULES = ['dmod', 'trainer', 'tester']
 
 ##################################
@@ -287,6 +289,11 @@ def load_datamodule(config, metargs):
 
         # torch.serialization.add_safe_globals(torch.serialization.get_unsafe_globals_in_checkpoint(dmod_ckpt)) # !!! Very Unsafe, only do this if you trust the source of the checkpoint !!!
         dm = torch.load(dmod_ckpt, weights_only=False)
+
+        # Free any heavy trajectory Universes / raw arrays embedded in older saved checkpoints
+        if hasattr(dm, "release_reader_memory"):
+            dm.release_reader_memory()
+            gc.collect()
 
         # Rebase relative precomputed graph directories if not found from current working directory
         for split_attr in ("train_data", "val_data", "test_data", "predict_data"):

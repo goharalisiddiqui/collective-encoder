@@ -64,7 +64,16 @@ class CoarseGrainProcessor(BaseDataProcessor):
             self.raise_error(f"Unsupported type for targets: {type(targets)}")
 
         if isinstance(labels, list) and len(labels) > 0 and isinstance(labels[0], (np.ndarray, torch.Tensor)):
-            labels = self._coarsen_array(labels)
+            if isinstance(labels[0], torch.Tensor):
+                labels = self._coarsen_array(torch.stack(labels, dim=0))
+            else:
+                labels = self._coarsen_array(np.stack(labels, axis=0))
+        elif isinstance(labels, list) and len(labels) > 0 and isinstance(labels[0], (float, int, np.floating, np.integer)):
+            cg_window = self.cg_window
+            labels = [
+                float(np.mean(labels[i : i + cg_window]))
+                for i in range(0, len(labels), cg_window)
+            ]
         elif isinstance(labels, list) and len(labels) > 0 and isinstance(labels[0], dict):
             cg_window = self.cg_window
             cg_labels = []

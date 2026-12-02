@@ -1,4 +1,3 @@
-from email.mime import message
 import logging
 from abc import ABC
 import os
@@ -54,8 +53,7 @@ class CEModule(ABC):
         ValueError
             If any key listed in ``_REQUIRED_ARGS`` is missing from ``args``.
         """
-        if args is None:
-            args = {}
+        args = dict(args) if args is not None else {}
         self.verbose_level = kwargs.get("verbose", "INFO")
         self.verbose = self.verbose_level in [True, "INFO", "DEBUG"]
         root_logger_name = kwargs.get("root_logger_name", "collective_encoder")
@@ -475,3 +473,27 @@ class CEModule(ABC):
             The class-level ``_IDENTIFIER`` string.
         """
         return self._IDENTIFIER
+
+    @classmethod
+    def get_required_args(cls) -> List[str]:
+        """
+        Return a copy of the required configuration keys for this module class.
+
+        Returns
+        -------
+        list of str
+            Copy of ``cls._REQUIRED_ARGS``.
+        """
+        return list(cls._REQUIRED_ARGS or [])
+
+    @classmethod
+    def get_optional_args(cls) -> Dict[str, Any]:
+        """
+        Return a copy of the optional configuration keys and defaults for this module class.
+
+        Returns
+        -------
+        dict of str to Any
+            Copy of ``cls._OPTIONAL_ARGS``.
+        """
+        return dict(cls._OPTIONAL_ARGS or {})

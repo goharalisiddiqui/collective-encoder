@@ -119,59 +119,11 @@ class PlumedOutputReader(BaseDataReader):
 
     def read(
         self,
+        indices: List[List[int]],
         labeler_type: str = "DUMMY",
         labeler_args: Optional[Dict[str, Any]] = None,
         **kwargs,
-    ):
-        """
-        Read PLUMED output data using the specified labeler.
-        """
-        return self.read_trajectory(
-            indices=kwargs.get("indices", []),
-            labeler_type=labeler_type,
-            labeler_args=labeler_args or {},
-        )
-
-    def _initialize_labeler(
-        self,
-        labeler_type: str,
-        labeler_args: Dict[str, Any],
-    ) -> BaseLabeler:
-        """
-        Instantiate the labeler for this PLUMED reader.
-        """
-        labeler_cls = get_module("datalabelers", labeler_type)
-        return labeler_cls(
-            dataframe=self.data,
-            args=labeler_args or {},
-            **self.get_run_args(),
-        )
-
-    def read_trajectory(self,
-                       indices: List[List[int]],
-                       labeler_type: str = 'DUMMY',
-                       labeler_args: Optional[Dict[str, Union[str, float, List[int]]]] = None,
-                    ) -> Tuple[List[np.ndarray], List[np.ndarray], Tuple[List[int], ...]]:
-        """
-        Read the PLUMED collective variable data for requested index splits.
-
-        Parameters
-        ----------
-        indices : list of list of int
-            List of index sequences to read (e.g. for train, val, test splits).
-        labeler_type : str, optional
-            Type of labeler to use, by default 'DUMMY'.
-        labeler_args : dict, optional
-            Arguments for the labeler.
-
-        Returns
-        -------
-        tuple
-            A tuple containing:
-            - List of numpy arrays with collective variable data.
-            - List of numpy arrays with corresponding labels computed by the labeler.
-            - Tuple of empty lists (indicating no partial frame failures per split).
-        """
+    ) -> Tuple[List[np.ndarray], List[Dict[str, torch.Tensor]]]:
         self.log_msg("Reading PLUMED collective variable data...")
 
         if labeler_type in (None, "Dummy"):
@@ -217,4 +169,45 @@ class PlumedOutputReader(BaseDataReader):
                     f"Read {len(trajs)} sequences with shapes "
                     f"{[t.shape for t in trajs]}.")
 
-        return trajs, labels, tuple([] for _ in indices)
+        return trajs, labels
+
+    def _initialize_labeler(
+        self,
+        labeler_type: str,
+        labeler_args: Dict[str, Any],
+    ) -> BaseLabeler:
+        labeler_cls = get_module("datalabelers", labeler_type)
+        return labeler_cls(
+            dataframe=self.data,
+            args=labeler_args or {},
+            **self.get_run_args(),
+        )
+
+    def read_trajectory(
+        self,
+        indices: List[List[int]],
+        labeler_type: str = "DUMMY",
+        labeler_args: Optional[Dict[str, Union[str, float, List[int]]]] = None,
+    ) -> Tuple[List[np.ndarray], List[Dict[str, torch.Tensor]]]:
+        """
+        Backward-compatible alias for :meth:`read`.
+
+        Parameters
+        ----------
+        indices : list of list of int
+            List of index sequences to read (e.g. for train, val, test splits).
+        labeler_type : str, optional
+            Type of labeler to use, by default ``"DUMMY"``.
+        labeler_args : dict, optional
+            Arguments for the labeler.
+
+        Returns
+        -------
+        tuple
+            A 2-tuple ``(trajs, labels)`` returned by :meth:`read`.
+        """
+        return self.read(
+            indices=indices,
+            labeler_type=labeler_type,
+            labeler_args=labeler_args,
+        )

@@ -351,8 +351,12 @@ class CENetBase(CEModelBase, pl.LightningModule, ABC):
         data, labels = self._batch_split(batch)
         output, latent, meta = self(data)
         data = self.normalize(data)
-        batch_size = self.trainer.datamodule.batch_size \
-            if self.trainer and self.trainer.datamodule else None
+        trainer = getattr(self, "_trainer", None)
+        batch_size = (
+            trainer.datamodule.batch_size
+            if trainer is not None and getattr(trainer, "datamodule", None) is not None
+            else None
+        )
 
         with torch.no_grad():
             metrics = self.metrics if stage in ["train", "val"] else self.test_metrics

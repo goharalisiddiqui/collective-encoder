@@ -182,8 +182,10 @@ class TrajectoryReaderBase(BaseDataReader, ABC):
         "DIHEDRAL",
         "TOPOLOGY",
         "STRUCTURE_FACTOR",
+        "STATIC_STRUCTURE_FACTOR",
         "DEBYE_STRUCTURE_FACTOR",
         "STEINHARDT_ORDER_PARAMETER",
+        "STEINHARDT",
     ]
 
     _OPTIONAL_ARGS = BaseDataReader._OPTIONAL_ARGS | {
@@ -206,13 +208,157 @@ class TrajectoryReaderBase(BaseDataReader, ABC):
         logging.getLogger("MDAnalysis").setLevel(logging.WARNING)
         super().__init__(args=args, **kwargs)
 
-    def read(self,
-            labeler_type: str,
-            labeler_args: dict,
-            **kwargs):
+    def read(
+        self,
+        indices: List[List[int]],
+        labeler_type: str = "DUMMY",
+        labeler_args: Optional[Dict[str, Any]] = None,
+        **kwargs,
+    ) -> Tuple[Tuple[List[ase.Atoms], ...], Tuple[Any, ...]]:
+        if labeler_type in (None, "Dummy"):
+            labeler_type = "DUMMY"
+        if labeler_args is None:
+            labeler_args = {}
 
-        self.read_trajectory(
-            indices=kwargs.get('indices', []),
+        labeler = self.initialize_labeler(
+            labeler_type=labeler_type,
+            labeler_args=labeler_args,
+        )
+        self.label_list = labeler.get_label_names()
+        self.log_debug(
+            f"Initialized labeler '{labeler_type}' with args={labeler_args} -> "
+            f"label_names={self.label_list}"
+        )
+
+        self.log_msg("Reading trajectories...")
+
+        # Apply processors to prepare sequences
+        prepared_indices = []
+        for s_idx, seq in enumerate(indices):
+            raw_list = [int(x) for x in seq]
+            self.log_debug(
+                f"Split/sequence {s_idx}: raw requested indices ({len(raw_list)}): {raw_list}"
+            )
+            processed_seq = seq
+            for processor in self.processors:
+                processed_seq = processor.prepare_seq(processed_seq)
+            proc_list = [int(x) for x in processed_seq]
+            if len(self.processors) > 0:
+                self.log_debug(
+                    f"Split/sequence {s_idx}: processor-expanded indices ({len(proc_list)}): {proc_list}"
+                )
+            prepared_indices.append(processed_seq)
+
+        trajs, labels = (), ()
+        for seq_idx, index_list in enumerate(tqdm(prepared_indices,
+                               position=0,
+                               disable=not self.verbose,
+                               leave=True,
+                               desc="Processing sequences",
+                               dynamic_ncols=True)):
+
+            if len(index_list) == 0:
+                self.log_debug(f"Split/sequence {seq_idx} is empty; skipping read.")
+                traj, label, failed = [], [], []
+            elif not self.parallel or len(index_list) < 8:  # Threshold for parallel processing
+                # Sequential read
+                args = (0, self.u, self.selection, self.atns,
+                        self.at_elements, index_list, labeler)
+                self.log_debug(
+                    f"Reading sequence {seq_idx} sequentially ({len(index_list)} frames): "
+                    f"{[int(x) for x in index_list]}"
+                )
+                traj, label, failed = _read_and_label(args)
+            else:
+                # Parallel read
+                n_workers = min(16, os.cpu_count() or 1, max(1, len(index_list)))
+                chunks = [index_list[i::n_workers] for i in range(n_workers)]
+                self.log_debug(
+                    f"Reading sequence {seq_idx} in parallel across {n_workers} workers "
+                    f"({len(index_list)} total frames): {[int(x) for x in index_list]}"
+                )
+                for w_i, w_chunk in enumerate(chunks):
+                    self.log_debug(
+                        f"Sequence {seq_idx} worker {w_i + 1} indices ({len(w_chunk)}): "
+                        f"{[int(x) for x in w_chunk]}"
+                    )
+
+                args = [
+                    (i+1, self.u.copy(), self.selection, self.atns,
+                     self.at_elements, chunk, labeler)
+                    for i, chunk in enumerate(chunks)
+                ]
+
+                with Pool(processes=len(args)) as pool:
+                    chunk_results = pool.map(_read_and_label, args)
+
+                # Reassemble results
+                n_seqs = len(index_list)
+                traj = [None] * n_seqs
+                label = [None] * n_seqs
+                failed = []
+                for worker_idx, result in enumerate(chunk_results):
+                    failed.extend(result[2])
+                    for local_idx, (read_traj, read_label) in enumerate(zip(result[0], result[1])):
+                        original_idx = worker_idx + local_idx * n_workers
+                        traj[original_idx] = read_traj
+                        label[original_idx] = read_label
+
+            self._validate_traj_length(
+                indices=index_list,
+                read_indices=traj,
+                failed_indices=failed,
+                idx=seq_idx,
+            )
+
+            # Apply post-processors
+            for processor in self.processors:
+                traj, label = processor.postprocess_seq(traj, label)
+
+            if isinstance(label, list) and (len(label) == 0 or isinstance(label[0], dict)):
+                label = collate_frame_label_dicts(label, self.label_list)
+
+            if isinstance(label, dict):
+                self.log_debug(
+                    f"Sequence {seq_idx}: read {len(traj)} structures, failed={failed}, "
+                    f"collated label shapes={ {k: tuple(v.shape) for k, v in label.items()} }"
+                )
+            else:
+                self.log_debug(
+                    f"Sequence {seq_idx}: read {len(traj)} structures, failed={failed}"
+                )
+
+            trajs += (traj,)
+            labels += (label,)
+
+        self.log_msg("Finished reading trajectories.")
+        return trajs, labels
+
+    def read_trajectory(
+        self,
+        indices: List[List[int]],
+        labeler_type: str = "DUMMY",
+        labeler_args: Optional[Dict[str, Any]] = None,
+    ) -> Tuple[Tuple[List[ase.Atoms], ...], Tuple[Any, ...]]:
+        """
+        Backward-compatible alias for :meth:`read`.
+
+        Parameters
+        ----------
+        indices : list of list of int
+            List of index sequences to read (e.g. for train, val, test splits).
+        labeler_type : str, optional
+            Type of labeler to use, by default ``"DUMMY"``.
+        labeler_args : dict, optional
+            Arguments for the labeler.
+
+        Returns
+        -------
+        tuple
+            A 2-tuple ``(trajs, labels)`` returned by :meth:`read`.
+        """
+        return self.read(
+            indices=indices,
             labeler_type=labeler_type,
             labeler_args=labeler_args,
         )
@@ -302,145 +448,6 @@ class TrajectoryReaderBase(BaseDataReader, ABC):
         )
         return labeler_cls(universe=self.u, args=resolved_args, **self.get_run_args())
 
-    def read_trajectory(self,
-                        indices: List[List[int]],
-                        labeler_type : str = 'Dummy',
-                        labeler_args : Dict[str, Union[str, float, List[int]]] = {},
-                        ) -> Tuple[Tuple[List[ase.Atoms]], Tuple[List[List[float]]], Tuple[List[int]]]:
-        """
-        Read the requested frames and compute labels using multi-processing.
-
-        Parameters
-        ----------
-        indices : list of list of int
-            List of index sequences to read (e.g. for train, val, test splits).
-        labeler_type : str, optional
-            Type of labeler to use, by default 'Dummy'.
-        labeler_args : dict, optional
-            Arguments for the labeler.
-
-        Returns
-        -------
-        tuple
-            A 2-tuple ``(trajs, labels)`` containing:
-            - ``trajs`` (tuple of list of ase.Atoms): One list of structures per split.
-            - ``labels`` (tuple): Per-split labels (each a collated dict of
-              ``torch.Tensor`` or post-processed label collection).
-        """
-        labeler = self.initialize_labeler(
-            labeler_type=labeler_type,
-            labeler_args=labeler_args,
-        )
-        self.label_list = labeler.get_label_names()
-        self.log_debug(
-            f"Initialized labeler '{labeler_type}' with args={labeler_args} -> "
-            f"label_names={self.label_list}"
-        )
-
-        self.log_msg(f"Reading trajectories...")
-        
-        # Apply processors to prepare sequences
-        prepared_indices = []
-        for s_idx, seq in enumerate(indices):
-            raw_list = [int(x) for x in seq]
-            self.log_debug(
-                f"Split/sequence {s_idx}: raw requested indices ({len(raw_list)}): {raw_list}"
-            )
-            processed_seq = seq
-            for processor in self.processors:
-                processed_seq = processor.prepare_seq(processed_seq)
-            proc_list = [int(x) for x in processed_seq]
-            if len(self.processors) > 0:
-                self.log_debug(
-                    f"Split/sequence {s_idx}: processor-expanded indices ({len(proc_list)}): {proc_list}"
-                )
-            prepared_indices.append(processed_seq)
-
-        trajs, labels, all_failed = (), (), ()
-        for seq_idx, index_list in enumerate(tqdm(prepared_indices,
-                               position=0,
-                               disable=not self.verbose,
-                               leave=True,
-                               desc="Processing sequences",
-                               dynamic_ncols=True)):
-
-            if len(index_list) == 0:
-                self.log_debug(f"Split/sequence {seq_idx} is empty; skipping read.")
-                traj, label, failed = [], [], []
-            elif not self.parallel or len(index_list) < 8:  # Threshold for parallel processing
-                # Sequential read
-                args = (0, self.u, self.selection, self.atns, 
-                        self.at_elements, index_list, labeler)
-                self.log_debug(
-                    f"Reading sequence {seq_idx} sequentially ({len(index_list)} frames): "
-                    f"{[int(x) for x in index_list]}"
-                )
-                traj, label, failed = _read_and_label(args)
-            else:
-                # Parallel read
-                n_workers = min(16, os.cpu_count() or 1, max(1, len(index_list)))
-                chunks = [index_list[i::n_workers] for i in range(n_workers)]
-                self.log_debug(
-                    f"Reading sequence {seq_idx} in parallel across {n_workers} workers "
-                    f"({len(index_list)} total frames): {[int(x) for x in index_list]}"
-                )
-                for w_i, w_chunk in enumerate(chunks):
-                    self.log_debug(
-                        f"Sequence {seq_idx} worker {w_i + 1} indices ({len(w_chunk)}): "
-                        f"{[int(x) for x in w_chunk]}"
-                    )
-
-                args = [
-                    (i+1, self.u.copy(), self.selection, self.atns, 
-                     self.at_elements,chunk, labeler)
-                    for i, chunk in enumerate(chunks)
-                ]
-
-                with Pool(processes=len(args)) as pool:
-                    chunk_results = pool.map(_read_and_label, args)
-
-                # Reassemble results
-                n_seqs = len(index_list)
-                traj   = [None] * n_seqs
-                label  = [None] * n_seqs
-                failed = []
-                for worker_idx, result in enumerate(chunk_results):
-                    failed.extend(result[2])
-                    for local_idx, (read_traj, read_label) in enumerate(zip(result[0], result[1])):
-                        original_idx = worker_idx + local_idx * n_workers
-                        traj[original_idx]  = read_traj
-                        label[original_idx] = read_label
-            
-            self._validate_traj_length(
-                indices=index_list, 
-                read_indices=traj, 
-                failed_indices=failed, 
-                idx = seq_idx,
-            )
-
-            # Apply post-processors
-            for processor in self.processors:
-                traj, label = processor.postprocess_seq(traj, label)
-
-            if isinstance(label, list) and (len(label) == 0 or isinstance(label[0], dict)):
-                label = collate_frame_label_dicts(label, self.label_list)
-
-            if isinstance(label, dict):
-                self.log_debug(
-                    f"Sequence {seq_idx}: read {len(traj)} structures, failed={failed}, "
-                    f"collated label shapes={ {k: tuple(v.shape) for k, v in label.items()} }"
-                )
-            else:
-                self.log_debug(
-                    f"Sequence {seq_idx}: read {len(traj)} structures, failed={failed}"
-                )
-
-            trajs      += (traj,)
-            labels     += (label,)
-
-        self.log_msg(f"Finished reading trajectories.")
-        return trajs, labels
-
     def get_total_frames(self) -> int:
         """
         Get the total number of raw frames in the loaded MDAnalysis trajectory.
@@ -448,10 +455,33 @@ class TrajectoryReaderBase(BaseDataReader, ABC):
         Returns
         -------
         int
-            Total number of frames in ``self.u.trajectory``.
+            Total number of frames in ``self.u.trajectory`` (or the cached
+            frame count if :meth:`release_memory` has been called).
         """
-        total = len(self.u.trajectory)
-        return total
+        u = getattr(self, "u", None)
+        if u is not None:
+            self._total_frames = len(u.trajectory)
+            return self._total_frames
+        return int(getattr(self, "_total_frames", 0))
+
+    def release_memory(self) -> None:
+        u = getattr(self, "u", None)
+        if u is not None:
+            try:
+                self._total_frames = len(u.trajectory)
+            except Exception:
+                pass
+            try:
+                if hasattr(u, "trajectory") and hasattr(u.trajectory, "close"):
+                    u.trajectory.close()
+            except Exception:
+                pass
+        self.u = None
+        self.mol = None
+        self.log_debug(
+            f"Released MDAnalysis Universe and AtomGroup from {type(self).__name__} "
+            f"(cached total_frames={getattr(self, '_total_frames', 0)})."
+        )
 
     def get_atomic_numbers(self) -> List[int]:
         """

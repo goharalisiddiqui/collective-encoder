@@ -480,22 +480,26 @@ class OptunaObjective:
                                 if not v_clean.empty:
                                     best_idx = v_clean.idxmin()
                                     best_val = float(v_clean.min())
-                                for c in df.columns:
-                                    t_clean = df[c].dropna()
-                                    if not t_clean.empty:
-                                        remaining_metrics[c] = float(t_clean.iloc[best_idx])
+                                    for c in df.columns:
+                                        val_at_best = df.loc[best_idx, c]
+                                        if pd.notna(val_at_best):
+                                            try:
+                                                remaining_metrics[c] = float(val_at_best)
+                                            except (TypeError, ValueError):
+                                                pass
                             for c in df.columns:
                                 if c.startswith("test_"):
                                     t_clean = df[c].dropna()
                                     if not t_clean.empty:
                                         test_results[c[5:]] = float(t_clean.iloc[-1])
-                            
+
                         except Exception:
                             pass
 
         return {
+            **remaining_metrics,
             "val_loss": best_val,
             "run_dir": trial_run_dir,
             "best_checkpoint_path": os.path.join(trial_run_dir, "checkpoints", "best.ckpt"),
             "test_results": test_results,
-        } + remaining_metrics
+        }

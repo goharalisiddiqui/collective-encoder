@@ -277,12 +277,12 @@ class BaseGraphDataset(BaseDataset, Dataset, ABC):
         """
         raise NotImplementedError("Subclasses must implement _compute_graph method")
 
-    def __getitem__(self, idx) -> Data:
+    def __getitem__(self, index: int) -> Data:
         if self.precompute_graphs:
-            graph_path = os.path.join(self.precompute_graphs_dir, f"graph_{idx}.pt")
+            graph_path = os.path.join(self.precompute_graphs_dir, f"graph_{index}.pt")
             graph = torch.load(graph_path, weights_only=False)
         else:
-            graph = self._compute_graph(idx)
+            graph = self._compute_graph(index)
         return graph
     
     def len(self) -> int: # for PyG Dataset compatibility

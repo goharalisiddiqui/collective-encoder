@@ -10,6 +10,7 @@ statistical methods (PCA, TICA, ICA).
 
 from collective_encoder.common.registry import define_kind, register, lazy_exports
 from .base import CEModelBase
+from .analytical_base import CEAnalyticalModelBase
 
 define_kind("models", CEModelBase)
 
@@ -37,4 +38,4 @@ __getattr__, __dir__ = lazy_exports(
     __name__, {t: f"{m}:{t}" for m, t in _BUILTINS.values()}
 )
 
-__all__ = ["CEModelBase"] + [t for m, t in _BUILTINS.values()]
+__all__ = ["CEModelBase", "CEAnalyticalModelBase"] + [t for m, t in _BUILTINS.values()]

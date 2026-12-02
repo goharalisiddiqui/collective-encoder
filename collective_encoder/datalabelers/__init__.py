@@ -20,8 +20,10 @@ _BUILTINS = {
     "TOPOLOGY":                     ("collective_encoder.datalabelers.topology",         "TopologyLabeler"),
     "COLUMN_SELECTOR":              ("collective_encoder.datalabelers.column_selector",  "ColumnSelectorLabeler"),
     "STRUCTURE_FACTOR":             ("collective_encoder.datalabelers.structure_factor", "StaticStructureFactorLabeler"),
+    "STATIC_STRUCTURE_FACTOR":      ("collective_encoder.datalabelers.structure_factor", "StaticStructureFactorLabeler"),
     "DEBYE_STRUCTURE_FACTOR":       ("collective_encoder.datalabelers.debye",            "DebyeStructureFactorLabeler"),
     "STEINHARDT_ORDER_PARAMETER":   ("collective_encoder.datalabelers.steinhardt",       "SteinhardtOrderParameterLabeler"),
+    "STEINHARDT":                   ("collective_encoder.datalabelers.steinhardt",       "SteinhardtOrderParameterLabeler"),
     "CONCAT":                       ("collective_encoder.datalabelers.concat",           "ConcatLabeler"),
     "FROM_EXTERNAL":                ("collective_encoder.datalabelers.from_external",    "FromExternalLabeler"),
 }

@@ -29,6 +29,7 @@ class BaseDataAnalyser(BasePlotter, ABC):
         :class:`~collective_encoder.common.module.CEModule`.
     """
     _IDENTIFIER = "BASE_DATA_ANALYSER"
+    _COMPATIBLE_DATASET_TYPES = []
     _REQUIRED_ARGS = BasePlotter._REQUIRED_ARGS + [
       'datamodule_args',
       'datamodule_labels_list'

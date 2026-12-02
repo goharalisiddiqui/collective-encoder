@@ -5,8 +5,10 @@ import numpy as np
 import ase
 
 import torch
+from torch.utils.data import DataLoader
 
 from collective_encoder.common.registry import get_module
+from collective_encoder.datareaders.base import BaseDataReader
 from .bondgraph import BondGraphDataset
 
 class BondGraphLatentDataset(BondGraphDataset):
@@ -33,18 +35,30 @@ class BondGraphLatentDataset(BondGraphDataset):
     """
     _IDENTIFIER = "BONDGRAPH_LATENT"
     _REQUIRED_ARGS = BondGraphDataset._REQUIRED_ARGS + ["encoder_name", "encoder_ckpt"]
+
+    @classmethod
+    def _prepare_dataset(
+        cls,
+        dataset_args: Dict[str, Union[float, int, str]],
+        datareader: BaseDataReader,
+    ) -> Tuple[type, Dict[str, Union[float, int, str]], type]:
+        return cls, {**dataset_args, "bond_indices": datareader.get_bonds()}, DataLoader
     
     def __init__(
         self,
         structures: List[ase.Atoms],
         labels: List[List[float]],
+        args: Dict[str, Union[float, int, str]] = None,
         dataset_args: Dict[str, Union[float, int, str]] = None,
         **kwargs,
     ):
-        super().__init__(structures=structures, 
-                         labels=labels, 
-                         dataset_args=dataset_args,
-                         **kwargs)
+        resolved_args = args if args is not None else dataset_args
+        super().__init__(
+            structures=structures,
+            labels=labels,
+            args=resolved_args,
+            **kwargs,
+        )
         
         self.encoder = get_module("models", self.encoder_name).load_from_checkpoint(
             self.encoder_ckpt, strict=False, map_location=torch.device('cpu')
@@ -64,13 +78,16 @@ class BondGraphLatentDataset(BondGraphDataset):
     def __len__(self):
         return len(self.structures)
 
-    def get(self, index) -> Tuple[torch.Tensor, torch.Tensor]:
+    def __getitem__(self, index: int):
         if not hasattr(self, "encoded"):
-            return super().get(index)  # Return Graph if not encoded
+            return super().__getitem__(index)  # Return Graph while encoding
         if isinstance(self.labels, dict):
             lbl = torch.cat([v[index].reshape(-1) for v in self.labels.values()], dim=0)
             return self.encoded[index], lbl
         return self.encoded[index], self.labels[index]
+
+    def get(self, idx: int) -> Tuple[torch.Tensor, torch.Tensor]:
+        return self.__getitem__(idx)
     
     def get_data(self) -> Tuple[np.ndarray, np.ndarray]:
         """
