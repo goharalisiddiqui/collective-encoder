@@ -8,7 +8,13 @@ debug: False                   # Set to True for quick testing (2 epochs, small 
 nepochs: 5                    # Number of training epochs
 lrate: 0.001                   # Learning rate
 weight_decay: 0.0001           # L2 regularization
-scheduler: True                # Use learning rate scheduling
+lr_scheduler: ReduceLROnPlateau # Learning rate scheduler from torch.optim.lr_scheduler
+lr_scheduler_args:
+    mode: min
+    factor: 0.8
+    patience: 3
+    min_lr: 0.0000000001
+    cooldown: 10
 nogpu: False                   # Set to True to force CPU-only training
 early_stopping: False          # Enable early stopping based on validation loss
 
@@ -38,12 +44,12 @@ network_args:
 # =============================================================================
 datamodule_type: COORDINATES   # Data type: COORDINATES, COLVAR
 datamodule_args:
-    datareader_type: XTC        # XTC | XTC_CHUNKS | XTC_CHUNKS_CG | PLUMED_OUTPUT
+    datareader_type: COMPRESSED_TRAJECTORY        # XTC | XTC_CHUNKS | XTC_CHUNKS_CG | PLUMED_OUTPUT
 
     # Input files
     datareader_args:
-        tprfile: ./data/ala2.tpr   # GROMACS topology file
-        xtcfile: ./data/ala2.xtc   # GROMACS trajectory file
+        topology_file: ./data/ala2.tpr   # GROMACS topology file
+        trajectory_file: ./data/ala2.xtc   # GROMACS trajectory file
 
         # Atom selection (using MDAnalysis selection syntax (https://userguide.mdanalysis.org/stable/selections.html))
         selection: "(resname ALA or resname ACE or resname NME) and not element H"

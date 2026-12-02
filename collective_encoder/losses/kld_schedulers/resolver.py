@@ -7,7 +7,30 @@ _REGISTRY = {
     }
 
 def KLDResolver(kld_max_type, kld_max_scheduler_args, **kwargs):
-    
+    """
+    Resolve and instantiate a KLD scheduler by its registered type name.
+
+    Parameters
+    ----------
+    kld_max_type : str
+        Registered scheduler type identifier. Must be one of ``"Fixed"``,
+        ``"Linear"``, or ``"Auto"``.
+    kld_max_scheduler_args : dict
+        Configuration dictionary passed as ``args`` to the resolved scheduler
+        constructor.
+    **kwargs
+        Additional keyword arguments forwarded to the scheduler constructor.
+
+    Returns
+    -------
+    KLDSchedulerBase
+        Instantiated KLD scheduler corresponding to ``kld_max_type``.
+
+    Raises
+    ------
+    ValueError
+        If ``kld_max_type`` is not present in the scheduler registry.
+    """
     if kld_max_type not in _REGISTRY:
         raise ValueError(f"Invalid kld_max_type: {kld_max_type}. "
                         f"Must be one of {list(_REGISTRY.keys())}")

@@ -16,6 +16,30 @@ def confine_to_domain(
     lower_bound: float,
     upper_bound: float,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
+    """
+    Enforce minimum bin widths and scale bin boundaries to a target domain.
+
+    Parameters
+    ----------
+    widths : torch.Tensor
+        Normalized positive bin proportions along the last dimension summing
+        to 1, with shape ``(..., num_bins)``.
+    min_bin_width : float
+        Minimum normalized width allocated to each bin prior to scaling.
+    lower_bound : float
+        Lower endpoint of the target spline domain.
+    upper_bound : float
+        Upper endpoint of the target spline domain.
+
+    Returns
+    -------
+    widths : torch.Tensor
+        Scaled bin widths summing to ``upper_bound - lower_bound``, with shape
+        ``(..., num_bins)``.
+    cumwidths : torch.Tensor
+        Cumulative bin boundary positions spanning
+        ``[lower_bound, upper_bound]``, with shape ``(..., num_bins + 1)``.
+    """
     num_bins = widths.shape[-1]
     widths = min_bin_width + (1 - min_bin_width * num_bins) * widths        # Ensure minimum bin width and that widths sum to 1
     cumwidths = torch.cumsum(widths, dim=-1)                                # Cumulative widths for determining bin boundaries
@@ -46,6 +70,37 @@ class RealNVP(nn.Module):
         min_bin_height=DEFAULT_MIN_BIN_HEIGHT,
         min_derivative=DEFAULT_MIN_DERIVATIVE
     ):
+        """
+        Initialize the spline-based Real NVP coupling layer.
+
+        Parameters
+        ----------
+        mask : torch.Tensor
+            1D binary mask tensor selecting transformed dimensions (``1``)
+            versus identity conditioning dimensions (``0``).
+        hidden_units : int, optional
+            Number of hidden units in the coupling MLP. Default is ``20``.
+        spline_knots : int, optional
+            Number of spline knots, defining ``spline_knots - 1`` bins.
+            Default is ``31``.
+        domain : tuple of (float, float), optional
+            ``(lower_bound, upper_bound)`` interval over which the spline is
+            defined. Default is ``(-10.0, 10.0)``.
+        min_bin_width : float, optional
+            Minimum normalized bin width. Default is ``DEFAULT_MIN_BIN_WIDTH``.
+        min_bin_height : float, optional
+            Minimum normalized bin height. Default is
+            ``DEFAULT_MIN_BIN_HEIGHT``.
+        min_derivative : float, optional
+            Minimum knot derivative added to Softplus outputs. Default is
+            ``DEFAULT_MIN_DERIVATIVE``.
+
+        Raises
+        ------
+        ValueError
+            If ``min_bin_width * (spline_knots - 1) > 1.0`` or
+            ``min_bin_height * (spline_knots - 1) > 1.0``.
+        """
         super().__init__()
         num_transformed = int(mask.sum())
         num_identity = mask.shape[0] - num_transformed
@@ -81,6 +136,27 @@ class RealNVP(nn.Module):
         self.domain = domain
     
     def network(self, inputs):
+        """
+        Compute rational-quadratic spline parameters from masked inputs.
+
+        Parameters
+        ----------
+        inputs : torch.Tensor
+            Input tensor used to condition the coupling network.
+
+        Returns
+        -------
+        widths : torch.Tensor
+            Bin widths confined to ``self.domain``.
+        heights : torch.Tensor
+            Bin heights confined to ``self.domain``.
+        derivatives : torch.Tensor
+            Positive knot derivatives bounded below by ``self.min_derivative``.
+        cumwidths : torch.Tensor
+            Cumulative bin boundaries along the input domain.
+        cumheights : torch.Tensor
+            Cumulative bin boundaries along the output domain.
+        """
         min_bin_width, min_bin_height, min_derivative, num_bins = (
             self.min_bin_width, 
             self.min_bin_height, 
@@ -100,9 +176,39 @@ class RealNVP(nn.Module):
         return widths, heights, derivatives, cumwidths, cumheights
         
     def forward(self, inputs):
+        """
+        Apply the forward rational-quadratic spline coupling transformation.
+
+        Parameters
+        ----------
+        inputs : torch.Tensor
+            Input tensor to transform.
+
+        Returns
+        -------
+        outputs : torch.Tensor
+            Forward-transformed tensor produced by ``nsf_forward``.
+        logabsdet : torch.Tensor
+            Log absolute Jacobian determinant of the forward transformation.
+        """
         return nsf_forward(inputs, *self.network(inputs))
     
     def inverse(self, inputs):
+        """
+        Apply the inverse rational-quadratic spline coupling transformation.
+
+        Parameters
+        ----------
+        inputs : torch.Tensor
+            Input tensor to invert.
+
+        Returns
+        -------
+        outputs : torch.Tensor
+            Inverse-transformed tensor produced by ``nsf_inverse``.
+        logabsdet : torch.Tensor
+            Log absolute Jacobian determinant of the inverse transformation.
+        """
         return nsf_inverse(inputs, *self.network(inputs))
         
         

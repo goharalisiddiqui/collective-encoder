@@ -1,0 +1,33 @@
+stages:
+  - test
+
+variables:
+  MPLBACKEND: "Agg"
+  PIP_CACHE_DIR: "$CI_PROJECT_DIR/.cache/pip"
+
+test:
+  image: python:3.12
+  stage: test
+  cache:
+    key: "${CI_COMMIT_REF_SLUG}-py312"
+    paths:
+      - .cache/pip
+  before_script:
+    - python -m pip install --upgrade pip
+    - pip install "torch>=2.5.0,<3.0.0" --index-url https://download.pytorch.org/whl/cpu
+    - pip install -e ".[dev,sweeps]"
+    - pip install --no-cache-dir --force-reinstall --no-deps "git+https://github.com/goharalisiddiqui/gslibs.git@main"
+  script:
+    - ruff check collective_encoder/testing collective_encoder/common/protocols.py collective_encoder/models/analytical_base.py tests/contracts tests/integration tests/unit/test_algorithm_specifics.py tests/unit/test_csv_plot_logger.py tests/unit/test_hpo_and_runners.py
+    - mypy --follow-imports=silent collective_encoder/common/protocols.py collective_encoder/testing collective_encoder/models/analytical_base.py
+    - pytest -n auto --timeout=60 tests/ --cov=collective_encoder --cov-report=xml --cov-report=term
+  coverage: '/TOTAL.*\s+(\d+%)$/'
+  artifacts:
+    when: always
+    reports:
+      coverage_report:
+        coverage_format: cobertura
+        path: coverage.xml
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH == "main"'

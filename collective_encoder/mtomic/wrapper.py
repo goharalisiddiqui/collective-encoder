@@ -5,9 +5,39 @@ from metatensor.torch import Labels, TensorBlock, TensorMap
 from metatomic.torch import ModelOutput, System, NeighborListOptions
 
 class MetatomicCV(torch.nn.Module):
+    """
+    Wrapper class to export Collective Encoder models to the Metatomic ecosystem.
+
+    This module encapsulates both a data processor (e.g., a Dataset that implements
+    `get_metatomic_dataprocessor()`) and the trained PyTorch Lightning model.
+    It intercepts Metatomic `System` objects, processes them into the tensor
+    format the model expects, runs the model, and formats the output back into
+    Metatensor formats.
+
+    Parameters
+    ----------
+    dataprocessor : torch.nn.Module
+        The data preprocessing module compatible with Metatomic systems.
+    model : torch.nn.Module
+        The trained collective variable model (e.g., the encoder).
+    """
     def __init__(self, 
                  dataprocessor: torch.nn.Module,
                  model: torch.nn.Module):
+        """
+        Initialize the Metatomic collective variable wrapper.
+
+        Switches ``model`` to evaluation mode and enables its ``metaD`` flag
+        when present so inference returns collective variables directly.
+
+        Parameters
+        ----------
+        dataprocessor : torch.nn.Module
+            Data preprocessing module that converts Metatomic ``System``
+            objects into the tensor representation expected by ``model``.
+        model : torch.nn.Module
+            Trained collective variable model (e.g., encoder) to evaluate.
+        """
         super().__init__()
         self.dataprocessor = dataprocessor
         self.model = model.eval()
@@ -31,6 +61,31 @@ class MetatomicCV(torch.nn.Module):
         outputs: Dict[str, ModelOutput],
         selected_atoms: Optional[Labels] = None,
     ) -> Dict[str, TensorMap]:
+        """
+        Forward pass converting Metatomic systems to model CV predictions.
+
+        Parameters
+        ----------
+        systems : list of metatomic.torch.System
+            List of structures to evaluate.
+        outputs : dict of str to metatomic.torch.ModelOutput
+            Requested outputs (should only contain 'features' mapping to 'cv').
+        selected_atoms : metatensor.torch.Labels, optional
+            Specific atoms to evaluate (mostly unused currently).
+
+        Returns
+        -------
+        dict of str to metatensor.torch.TensorMap
+            Dictionary containing the computed collective variables formatted
+            as a TensorMap.
+
+        Raises
+        ------
+        ValueError
+            If outputs requests keys other than 'features'.
+        NotImplementedError
+            If per-atom CVs are requested.
+        """
         if list(outputs.keys()) != ["features"]:
             raise ValueError(
                 "this model can only compute 'cv', but `outputs` contains other "

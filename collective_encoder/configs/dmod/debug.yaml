@@ -4,7 +4,7 @@ overwrite: true
 output_to_file: True
 
 datamodule_args:
-  max_frames: 14
+  max_datapoints: 14
   sequential: true
   train_size: 10
   batch_size: 2

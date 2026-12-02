@@ -4,46 +4,75 @@ from typing import List, Dict, Any
 import numpy as np
 import torch
 
+from collective_encoder import TENSOR_PRECISION
 from collective_encoder.datamodules.base import BaseDataModule
-from collective_encoder.datareaders.resolver import get_datareader
+from collective_encoder.common.registry import get_module
 from collective_encoder.datasets.resolver import get_dataset_cls_dl
 
 class CoordinatesDataModule(BaseDataModule):
     """
     PyTorch Lightning DataModule for molecular dynamics coordinate data.
-    Handles data reading, dataset creation, normalization, and dataloader setup for coordinate-based data.
 
-    Args:
-        datareader_type (str, optional): Type of datareader to use. Default is 'XTC'.
-        dataset_type (str, optional): Type of dataset to use. Default is 'DEFAULT'.
-        train_size (int): Number of training samples.
-        batch_size (int): Batch size for training.
-        datareader_args (Dict[str, Any], optional): Arguments for the datareader. Default is {}.
-        dataset_args (Dict[str, Any], optional): Arguments for the dataset. Default is {}.
-        validation_size (int, optional): Number of validation samples. Default is 0.
-        val_batch_size (int, optional): Batch size for validation. Default is 0.
-        test_size (int, optional): Number of test samples. Default is 0.
-        test_batch_size (int, optional): Batch size for testing. Default is 0.
-        test_full_dataset (bool, optional): Whether to use the full dataset for testing. Default is False.
-        sequential (bool, optional): Whether to split the dataset sequentially or randomly. Default is False.
-        max_frames (int, optional): Maximum number of frames to read from the trajectory. Default is None (read all frames).
-        labeler_type (str, optional): Type of labeler to use. Default is None.
-        labeler_args (Dict[str, Any], optional): Arguments for the labeler. Default is {}.
-        norm_type (str, optional): Type of normalization to apply ('standard' or 'minmax'). Default is 'standard'.
-        num_workers (int, optional): Number of workers for data loading. Default is 1.
-        kwargs: Additional keyword arguments to be passed to base classes, dataset and datareader.
+    Handles data reading, dataset creation, normalization, and dataloader setup
+    for coordinate-based data.
+
+    Parameters
+    ----------
+    args : dict of str to Any, optional
+        Configuration dictionary validated by :class:`~collective_encoder.common.module.CEModule`.
+        Recognised keys include:
+
+        - ``datareader_type`` (str): Type of datareader to use (e.g., ``'XTC'``,
+          ``'COMPRESSED_TRAJECTORY'``, ``'MD17'``).
+        - ``dataset_type`` (str): Type of dataset to use (e.g., ``'POSITIONS'``,
+          ``'DISTANCES'``, ``'BONDGRAPH'``, ``'BONDGRAPH_LATENT'``, ``'SOAP'``, ``'SOAP_PS'``).
+        - ``train_size`` (int): Number of training samples.
+        - ``batch_size`` (int): Batch size for training.
+        - ``datareader_args`` (dict of str to Any, optional): Arguments for the datareader.
+          Default is ``{}``.
+        - ``dataset_args`` (dict of str to Any, optional): Arguments for the dataset.
+          Default is ``{}``.
+        - ``validation_size`` (int, optional): Number of validation samples. Default is ``0``.
+        - ``val_batch_size`` (int, optional): Batch size for validation. Default is ``0``.
+        - ``test_size`` (int, optional): Number of test samples. Default is ``0``.
+        - ``test_batch_size`` (int, optional): Batch size for testing. Default is ``0``.
+        - ``test_full_dataset`` (bool, optional): Whether to use the full dataset for testing.
+          Default is ``False``.
+        - ``sequential`` (bool, optional): Whether to split the dataset sequentially or
+          randomly. Default is ``False``.
+        - ``max_datapoints`` (int, optional): Maximum number of frames to read from the
+          trajectory. Default is ``None`` (read all frames).
+        - ``labeler_type`` (str, optional): Type of labeler to use. Default is ``None``.
+        - ``labeler_args`` (dict of str to Any, optional): Arguments for the labeler.
+          Default is ``{}``.
+        - ``norm_type`` (str, optional): Type of normalization to apply (``'standard'`` or
+          ``'minmax'``). Default is ``'standard'``.
+        - ``num_workers`` (int, optional): Number of workers for data loading. Default is ``1``.
+        - ``data_analysers`` (list of dict, optional): Analyser specifications to run after
+          dataset creation. Default is ``None``.
+    **kwargs : Any
+        Additional keyword arguments passed to base classes, dataset, and datareader.
     """
 
     # Compatible datareaders and datasets
     _IDENTIFIER = "COORDINATES"
-    _COMPATIBLE_DATAREADERS = ["XTC"]
-    _COMPATIBLE_DATASETS = ["DISTANCES", "POSITIONS", "GRAPH", "GRAPH_LATENT", "SOAP", "SOAP_PS"]
-    _COMPATIBLE_LABELERS = ["COORDINATION", "DIHEDRAL", "DISTANCE"]  # Add other coordinate-based labelers
+    _COMPATIBLE_DATAREADERS = ["COMPRESSED_TRAJECTORY", "XTC", "MD17"]
+    _COMPATIBLE_DATASETS = [
+        "DISTANCES",
+        "POSITIONS",
+        "DEFAULT",
+        "BONDGRAPH",
+        "BONDGRAPH_LATENT",
+        "SOAP",
+        "SOAP_PS",
+        "SOAP_POWER_SPECTRUM",
+    ]
     
     _REQUIRED_ARGS = BaseDataModule._REQUIRED_ARGS + [
         "datareader_type",
         "dataset_type",
     ]
+    
     _OPTIONAL_ARGS = BaseDataModule._OPTIONAL_ARGS.copy()
     _OPTIONAL_ARGS.update({
         "labeler_type": None,
@@ -52,8 +81,9 @@ class CoordinatesDataModule(BaseDataModule):
         "labeler_args": None,
         "test_full_dataset": False,
         "sequential": False,
-        "max_frames": None,
-        "non_readability_tolerance": 0.02,  # Allow up to 2% of frames to be unreadable before raising an error
+        "max_datapoints": None,
+        "max_frames": None,  # Deprecated alias for max_datapoints
+        "data_analysers": None,
     })
 
     def __init__(self,
@@ -62,6 +92,19 @@ class CoordinatesDataModule(BaseDataModule):
                  ):
         self.save_hyperparameters()
         super().__init__(args, **kwargs)
+
+        if self.max_frames is not None:
+            if self.max_datapoints is None:
+                self.log_warn(
+                    "Argument 'max_frames' is deprecated in CoordinatesDataModule; "
+                    "please use 'max_datapoints' instead."
+                )
+                self.max_datapoints = self.max_frames
+            else:
+                self.log_warn(
+                    "Both 'max_datapoints' and deprecated 'max_frames' were provided; "
+                    "using 'max_datapoints'."
+                )
 
         if self.datareader_args is None:
             self.datareader_args = {}
@@ -72,57 +115,50 @@ class CoordinatesDataModule(BaseDataModule):
         
         self._initialize_datareader()
 
-        if self.max_frames is None:
-            self.max_frames = self.datareader.get_total_frames()
+        if self.max_datapoints is None:
+            self.max_datapoints = self.datareader.get_total_frames()
 
         # Add test_full_dataset validation
         if self.test_size > 0 and self.test_full_dataset:
             self.raise_error("test_size and test_full_dataset are mutually exclusive")
         
-        if self.max_frames < (self.train_size + self.validation_size + self.predict_size +
+        if self.max_datapoints < (self.train_size + self.validation_size + self.predict_size +
                          (0 if self.test_full_dataset else self.test_size)):
-            raise ValueError(f"Not enough frames ({self.max_frames}) in trajectory " 
+            raise ValueError(f"Not enough frames ({self.max_datapoints}) in trajectory " 
                 f"for the requested dataset sizes (train: {self.train_size}, "
                 f"val: {self.validation_size}, test: {self.test_size})")
     
         if self.test_full_dataset:
-            self.test_size = self.max_frames
+            self.test_size = self.max_datapoints
 
         self._create_datasets()
+        self._analyze_data()
     
     def _initialize_datareader(self):
+        """
+        Instantiate the configured trajectory datareader and cache topology metadata.
+
+        Resolves ``self.datareader_type`` from the ``"datareaders"`` registry,
+        initializes ``self.datareader`` with ``self.datareader_args`` and
+        ``self.run_args``, and populates ``self.atomic_numbers``,
+        ``self.element_symbols``, and ``self.bonds``.
+        """
         # Initialize the trajectory reader
-        datareader_cls = get_datareader(self.datareader_type)
+        datareader_cls = get_module("datareaders", self.datareader_type)
         self.datareader = datareader_cls(args=self.datareader_args,
                                          **self.run_args)
+        self.log_info(f"Total frames in trajectory: {self.datareader.get_total_frames()}")
 
         # Store coordinate-specific information
         self.atomic_numbers = self.datareader.get_atomic_numbers()
         self.element_symbols = self.datareader.get_element_symbols()
         self.bonds = self.datareader.get_bonds()
 
-    def _validate_traj_length(self, traj: List[Any], expected_length: int,
-                              failed_indices: List[int] = None, split_name: str = ""):
-        """Validate that trajectory has expected number of frames.
-
-        Logs a WARNING with the exact failed frame indices when frames are dropped,
-        so downstream analysis tools can correlate the shortened trajectory.
-        """
-        if failed_indices:
-            self.warn(
-                f"[{split_name}] {len(failed_indices)} frame(s) could not be read "
-                f"(OSError) and were skipped. Failed frame indices: {failed_indices}"
-            )
-        threshold = expected_length * (1 - self.non_readability_tolerance)
-        if len(traj) < threshold:
-            raise ValueError(
-                f"[{split_name}] Trajectory length {len(traj)} is less than the minimum expected "
-                f"{threshold:.0f} frames (tolerance={self.non_readability_tolerance:.1%}). "
-                f"Failed indices: {failed_indices}"
-            )
-
     def _calculate_indices(self):
         """Calculate train, validation, and test indices based on split configuration."""
+        if self.max_datapoints > self.datareader.get_total_frames():
+            raise ValueError(f"max_datapoints ({self.max_datapoints}) exceeds total frames in trajectory "
+                             f"({self.datareader.get_total_frames()})")
         if self.sequential:
             self.log_debug("Calculating sequential split indices...")
             self._calculate_sequential_indices()
@@ -138,7 +174,7 @@ class CoordinatesDataModule(BaseDataModule):
             required_size += self.test_size
         self.log_debug(f"Total required size (including test): {required_size}")
 
-        start = random.randint(0, self.max_frames - required_size)
+        start = random.randint(0, self.max_datapoints - required_size)
         self.train_indices = np.arange(start, start + self.train_size)
         if len(self.train_indices) > 0:
             self.log_info(f"Train indices: {self.train_indices[0]} - {self.train_indices[-1]}")
@@ -149,10 +185,10 @@ class CoordinatesDataModule(BaseDataModule):
             self.log_info(f"Validation indices: {self.val_indices[0]} - {self.val_indices[-1]}")
         
         if self.test_full_dataset:
-            self.test_indices = np.arange(self.max_frames)
+            self.test_indices = np.arange(self.max_datapoints)
         else:
             self.test_indices  = np.arange(start + self.train_size + self.validation_size,
-                                            start + required_size)
+                                            start + self.train_size + self.validation_size + self.test_size)
         if len(self.test_indices) > 0:
             self.log_info(f"Test indices: {self.test_indices[0]} - {self.test_indices[-1]}")
         
@@ -163,7 +199,7 @@ class CoordinatesDataModule(BaseDataModule):
 
     def _calculate_random_indices(self):
         """Calculate indices for random data splitting."""
-        all_indices = list(range(self.max_frames))
+        all_indices = list(range(self.max_datapoints))
         self.train_indices = random.sample(all_indices, self.train_size)
         self.log_info(f"Selected {len(self.train_indices)} random train indices.")
         self.log_debug(f"Train indices: {self.train_indices[:10]}{'...' if len(self.train_indices) > 10 else ''}")
@@ -205,46 +241,35 @@ class CoordinatesDataModule(BaseDataModule):
 
         # Read trajectory data
         self.log_info("Reading trajectory data and labels...")
-        read_result = self.datareader.read_trajectory(
+        trajs, labels = self.datareader.read(
             indices=[self.train_indices, self.val_indices, self.test_indices, self.predict_indices],
             labeler_type=self.labeler_type,
             labeler_args=self.labeler_args,
         )
         self.log_info("Finished reading trajectory data and labels.")
-        # Readers that track failed frames return a 3-tuple; older/other readers return 2-tuple
-        if len(read_result) == 3:
-            trajs, labels, failed_per_split = read_result
-        else:
-            trajs, labels = read_result
-            failed_per_split = ([], [], [])
-
-        # Validate trajectory lengths and report any dropped frames
-        self._validate_traj_length(trajs[0], len(self.train_indices),
-                                   failed_per_split[0], split_name="train")
-        self._validate_traj_length(trajs[1], len(self.val_indices),
-                                   failed_per_split[1], split_name="val")
-        self._validate_traj_length(trajs[2], len(self.test_indices),
-                                   failed_per_split[2], split_name="test")
-        self._validate_traj_length(trajs[3], len(self.predict_indices),
-                                   failed_per_split[3], split_name="predict")
-
+        
         # Create datasets
         (dataset_class, 
          dataset_args, 
          self.dl_cls) = get_dataset_cls_dl(
-                                        self.dataset_type, 
-                                        self.dataset_args, 
-                                        self.datareader
-                                        )
-        
+                            self.dataset_type, 
+                            self.dataset_args, 
+                            self.datareader
+                        )
+
+        dps = self.datareader.get_processors()
+        for dp in dps:
+            dataset_class = dp.get_dataset_wrapper(dataset_class, dataset_args)
+            self.log_info(f"Applied processor {dp.__class__.__name__} to dataset class.")
+            
         if self.train_size > 0:
             self.log_info(f"Creating training dataset with {len(trajs[0])} frames...")
             self.train_data = dataset_class(
                 structures=trajs[0],
                 labels=labels[0],
-                dataset_args=dataset_args,
+                args=dataset_args,
                 **{**self.run_args, "tag": 'train'},
-            )
+                )
         else:
             self.train_data = []
         
@@ -253,7 +278,7 @@ class CoordinatesDataModule(BaseDataModule):
             self.val_data = dataset_class(
                 structures=trajs[1],
                 labels=labels[1],
-                dataset_args=dataset_args,
+                args=dataset_args,
                 **{**self.run_args, "verbose": False, "tag": 'val'},  # Disable verbose logging for validation dataset creation
             )
         else:
@@ -264,7 +289,7 @@ class CoordinatesDataModule(BaseDataModule):
             self.test_data = dataset_class(
                 structures=trajs[2],
                 labels=labels[2],
-                dataset_args=dataset_args,
+                args=dataset_args,
                 **{**self.run_args, "verbose": False, "tag": 'test'},  # Disable verbose logging for test dataset creation
             )
         else:
@@ -275,7 +300,7 @@ class CoordinatesDataModule(BaseDataModule):
             self.predict_data = dataset_class(
                 structures=trajs[3],
                 labels=labels[3],
-                dataset_args=dataset_args,
+                args=dataset_args,
                 **{**self.run_args, "verbose": False, "tag": 'predict'},  # Disable verbose logging for predict dataset creation
             )
         else:
@@ -286,7 +311,7 @@ class CoordinatesDataModule(BaseDataModule):
         self.datapoint_shape = self.train_data.get_datapoint_shape() if \
             len(self.train_data) > 0 else \
                 self.predict_data.get_datapoint_shape()
-        self.label_list = self.datareader.label_list
+        self.label_list = self.datareader.get_label_names()
 
         self.log_msg(f"Loaded dataset with {self.num_frames} frames -> "
                      f"Train: {len(self.train_data)}, "
@@ -297,36 +322,66 @@ class CoordinatesDataModule(BaseDataModule):
 
         # Check batch sizes
         self._check_batch_sizes()
+        self.release_reader_memory()
 
     # Coordinate-specific methods
     def get_atns(self):
-        """Get atomic numbers."""
+        """
+        Get atomic numbers.
+
+        Returns
+        -------
+        numpy.ndarray
+            Array of atomic numbers for the structure.
+        """
         return self.atomic_numbers
 
     def get_bond_indices(self):
-        """Get bond indices."""
+        """
+        Get bond indices.
+
+        Returns
+        -------
+        list of tuple
+            List of tuples representing bond pairs.
+        """
         return self.bonds
 
     def get_element_symbols(self):
-        """Get element symbols."""
+        """
+        Get element symbols.
+
+        Returns
+        -------
+        list of str
+            List of chemical element symbols for the structure.
+        """
         return self.element_symbols
 
     def get_fake_systems(self):
-        """Get fake systems for testing purposes."""
+        """
+        Get fake metatomic systems for testing purposes.
+
+        Returns
+        -------
+        list
+            A list of `metatomic.torch.System` objects initialized
+            with the first two frames of the loaded trajectory.
+        """
         at_types = self.atomic_numbers
         mol_traj = self.datareader.mol_traj
         from metatomic.torch import System
         fake_systems = [
             System(
                 types=torch.tensor(at_types, dtype=torch.long),
-                positions=torch.tensor(mol_traj[0].positions, dtype=torch.float64),
-                cell=torch.tensor(mol_traj[0].get_cell(), dtype=torch.float64),
+                positions=torch.tensor(mol_traj[0].positions, dtype=TENSOR_PRECISION),
+                cell=torch.tensor(mol_traj[0].get_cell(), dtype=TENSOR_PRECISION),
                 pbc=torch.tensor([True, True, True]),
             ),
             System(
                 types=torch.tensor(at_types, dtype=torch.long),
-                positions=torch.tensor(mol_traj[1].positions, dtype=torch.float64),
-                cell=torch.tensor(mol_traj[1].get_cell(), dtype=torch.float64),
+                positions=torch.tensor(mol_traj[1].positions, dtype=TENSOR_PRECISION),
+                cell=torch.tensor(mol_traj[1].get_cell(), dtype=TENSOR_PRECISION),
                 pbc=torch.tensor([True, True, True]),
             )
         ]
