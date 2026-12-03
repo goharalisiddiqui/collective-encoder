@@ -461,12 +461,20 @@ class CEModelBase(nn.Module, CEModule, ABC):
         from collective_encoder.common.registry import get_module
 
         initialized_plotters = []
+        active_logger = None
+        for lg in getattr(self, "loggers", None) or []:
+            if type(lg).__name__ == "WandbLogger":
+                active_logger = lg
+                break
+        if active_logger is None and hasattr(self, "logger"):
+            active_logger = self.logger
+
         for name, args in self.test_plotters:
             try:
                 plotter_cls = get_module("testplotters", name)
                 plotter_args = (args or {}).copy()
-                if hasattr(self, "logger"):
-                    plotter_args["logger"] = self.logger
+                if active_logger is not None:
+                    plotter_args["logger"] = active_logger
                 plotter = plotter_cls(plotter_args, **self.get_run_args())
                 initialized_plotters.append(plotter)
             except Exception as e:

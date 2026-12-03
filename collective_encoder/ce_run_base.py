@@ -358,6 +358,14 @@ def load_model(config, metargs, dm):
         'lr_scheduler': config.get('lr_scheduler', None),
         'lr_scheduler_args': config.get('lr_scheduler_args', {}),
     }
+    for opt_key in (
+        'optimizer',
+        'optimizer_args',
+        'lr_warmup',
+        'lr_warmup_args',
+    ):
+        if opt_key in config:
+            nn_args[opt_key] = config[opt_key]
     nn_args.update(config.get('network_args', config.get('model_args', {})))
     load_path = config.get('load_network', config.get('load_model', None))
 

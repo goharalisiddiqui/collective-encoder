@@ -13,6 +13,7 @@ from pytorch_lightning.loggers import WandbLogger
 from pytorch_lightning.callbacks.lr_monitor import LearningRateMonitor
 from pytorch_lightning.callbacks.model_checkpoint import ModelCheckpoint
 
+from collective_encoder.callbacks import EMACallback
 from collective_encoder.loggers import CSVPlotLogger
 import collective_encoder.ce_run_base as crb
 
@@ -23,57 +24,77 @@ _SETTINGS = {
 
 def _setup_logger(config: dict, run_dir: str):
     """
-    Set up the appropriate PyTorch Lightning logger based on config.
+    Set up PyTorch Lightning logger(s) based on ``logger`` and ``logger_args``.
+
+    Local :class:`CSVPlotLogger` is always enabled. When ``logger`` is set to
+    ``"wandb"``, returns ``[WandbLogger(...), CSVPlotLogger(...)]`` so both
+    Weights & Biases and local CSV/summary plots are recorded. When ``logger``
+    is omitted, ``None``, or ``"csv"``, returns ``[CSVPlotLogger(...)]``.
 
     Parameters
     ----------
     config : dict
-        Configuration dictionary containing logger settings.
+        Configuration dictionary containing optional ``logger`` and
+        ``logger_args`` settings.
     run_dir : str
         The directory where logs should be saved.
 
     Returns
     -------
-    pytorch_lightning.loggers.Logger
-        The instantiated PyTorch Lightning logger (WandbLogger or CSVPlotLogger).
+    list of pytorch_lightning.loggers.Logger
+        List of instantiated PyTorch Lightning loggers.
 
     Raises
     ------
     ValueError
-        If Weights & Biases is requested but missing 'project' or 'entity' config.
+        If ``logger`` is unrecognized or ``"wandb"`` is requested without
+        ``project`` and ``entity`` in ``logger_args``.
     """
-    logger_name = config.get('logger_name', None)
-    if logger_name is None:
-        if config.get('wandb', False):
-            logger_name = 'wandb'
-        else:
-            logger_name = 'csv'
+    logger_type = config.get('logger', None)
+    if logger_type is None or str(logger_type).strip().lower() in (
+        '',
+        'none',
+        'null',
+        'csv',
+    ):
+        logger_args = dict(config.get('logger_args') or {})
+        return [
+            CSVPlotLogger(
+                save_dir=run_dir,
+                name="csv_logs",
+                version="version_0",
+                **logger_args,
+            )
+        ]
 
-    if logger_name == 'wandb':
+    if str(logger_type).strip().lower() == 'wandb':
+        logger_args = dict(config.get('logger_args') or {})
         args = {
             'save_dir': run_dir,
             'name': run_dir.strip(".").strip("/").replace("/", "_"),
             'log_model': False,
         }
-        logger_args = config.get('logger_args', {})
-        if 'project' not in logger_args and 'wandb_project' in config:
-            logger_args['project'] = config['wandb_project']
-        if 'entity' not in logger_args and 'wandb_entity' in config:
-            logger_args['entity'] = config['wandb_entity']
-
         args.update(logger_args)
-        if 'project' not in args or args['project'] in [None, 'None']:
-            raise ValueError("Wandb logger requires 'project' argument in 'logger_args' or 'wandb_project'.")
-        if 'entity' not in args or args['entity'] in [None, 'None']:
-            raise ValueError("Wandb logger requires 'entity' argument in 'logger_args' or 'wandb_entity'.")
-        return WandbLogger(**args)
-    else:
-        return CSVPlotLogger(
-            save_dir=run_dir,
-            name="csv_logs",
-            version="version_0",
-            **config.get('logger_args', {})
-        )
+        if not args.get('project') or args['project'] == 'None':
+            raise ValueError(
+                "Wandb logger requires 'project' in 'logger_args'."
+            )
+        if not args.get('entity') or args['entity'] == 'None':
+            raise ValueError(
+                "Wandb logger requires 'entity' in 'logger_args'."
+            )
+        return [
+            WandbLogger(**args),
+            CSVPlotLogger(
+                save_dir=run_dir,
+                name="csv_logs",
+                version="version_0",
+            ),
+        ]
+
+    raise ValueError(
+        f"Unsupported logger '{logger_type}'. Expected 'csv' or 'wandb'."
+    )
 
 
 def run_training_experiment(
@@ -118,6 +139,12 @@ def run_training_experiment(
             "log_every_n_steps": 1,
             "default_root_dir": run_dir,
         }
+        if config.get('gradient_clip', False):
+            gc_args = config.get('gradient_clip_args', None) or {}
+            trainargs["gradient_clip_val"] = gc_args.get('val', 1.0)
+            trainargs["gradient_clip_algorithm"] = gc_args.get(
+                'algorithm', 'norm'
+            )
         if not config.get('nogpu', False):
             trainargs["accelerator"] = 'auto'
             trainargs["devices"] = 'auto'
@@ -128,7 +155,13 @@ def run_training_experiment(
 
         ## PL Callbacks
         callbacks = []
-        lr_monitor = LearningRateMonitor(logging_interval='epoch')
+        lr_sched_args = config.get('lr_scheduler_args', None)
+        lr_interval = (
+            lr_sched_args.get('interval', 'epoch')
+            if isinstance(lr_sched_args, dict)
+            else 'epoch'
+        )
+        lr_monitor = LearningRateMonitor(logging_interval=lr_interval)
         callbacks.append(lr_monitor)
 
         # Early stopping
@@ -159,50 +192,67 @@ def run_training_experiment(
             mode='min',
         )
         callbacks.append(checkpoint_callback)
+
+        # Exponential Moving Average callback (attached after ModelCheckpoint
+        # so EMA weights are active during validation checkpointing)
+        if config.get('ema', False):
+            ema_args = config.get('ema_args', None) or {}
+            callbacks.append(EMACallback(**ema_args))
+
         trainargs["callbacks"] = callbacks
 
         trainer = pl.Trainer(**trainargs)
 
         nepochs = config.get('nepochs', 50)
-        if nepochs > 0:
-            _log.info("Starting training for %d epochs...", nepochs)
-            trainer.fit(model, datamodule=dm)
-            _log.info("Training completed.")
-            if config.get('wandb', False):
+        has_wandb_logger = any(
+            isinstance(lg, WandbLogger)
+            for lg in getattr(trainer, 'loggers', [])
+        )
+        try:
+            if nepochs > 0:
+                _log.info("Starting training for %d epochs...", nepochs)
+                trainer.fit(model, datamodule=dm)
+                _log.info("Training completed.")
+
+            if nepochs == 0 and 'load_model' not in config and 'load_network' not in config:
+                _log.warning("Both nepochs and load_model are not set. Nothing to do.")
+
+            best_checkpoint_path = checkpoint_callback.best_model_path
+            if best_checkpoint_path != "" and os.path.exists(best_checkpoint_path):
+                shutil.copy(best_checkpoint_path, os.path.join(os.path.dirname(best_checkpoint_path), "best.ckpt"))
+                if checkpoint_callback.best_model_score is not None:
+                    score = checkpoint_callback.best_model_score
+                    best_val_loss = float(score.item() if hasattr(score, 'item') else score)
+            _log.info(f"Best model saved at: {best_checkpoint_path} with val_loss: {best_val_loss}")
+
+            ##################################
+            # Testing the NN
+            ##################################
+            if config.get('test_plotters', False) and isinstance(config['test_plotters'], list):
+                for tp in config['test_plotters']:
+                    if 'tester_type' in tp:
+                        model.add_test_plotter(tp['tester_type'], tp.get('tester_args', None))
+            elif config.get('test_plotter_type', False):
+                model.add_test_plotter(config['test_plotter_type'], config.get('test_plotter_args', None))
+
+            _log.info("Starting testing...")
+            if nepochs > 0 and best_checkpoint_path != "" and os.path.exists(best_checkpoint_path):
+                _log.info("Testing best checkpoint: %s", best_checkpoint_path)
+                test_out = trainer.test(model, datamodule=dm, ckpt_path="best")
+            else:
+                test_out = trainer.test(model, datamodule=dm)
+            if test_out and len(test_out) > 0:
+                test_results = dict(test_out[0])
+            plotter_metrics = model.get_test_plotter_metrics() if hasattr(model, "get_test_plotter_metrics") else {}
+            test_results.update(plotter_metrics)
+            _log.info(f"Testing completed. Test metrics: {list(test_results.keys())}")
+        finally:
+            if has_wandb_logger:
                 try:
                     import wandb
                     wandb.finish()
                 except Exception:
                     pass
-
-        if nepochs == 0 and 'load_model' not in config and 'load_network' not in config:
-            _log.warning("Both nepochs and load_model are not set. Nothing to do.")
-
-        best_checkpoint_path = checkpoint_callback.best_model_path
-        if best_checkpoint_path != "" and os.path.exists(best_checkpoint_path):
-            shutil.copy(best_checkpoint_path, os.path.join(os.path.dirname(best_checkpoint_path), "best.ckpt"))
-            if checkpoint_callback.best_model_score is not None:
-                score = checkpoint_callback.best_model_score
-                best_val_loss = float(score.item() if hasattr(score, 'item') else score)
-        _log.info(f"Best model saved at: {best_checkpoint_path} with val_loss: {best_val_loss}")
-
-        ##################################
-        # Testing the NN
-        ##################################
-        if config.get('test_plotters', False) and isinstance(config['test_plotters'], list):
-            for tp in config['test_plotters']:
-                if 'tester_type' in tp:
-                    model.add_test_plotter(tp['tester_type'], tp.get('tester_args', None))
-        elif config.get('test_plotter_type', False):
-            model.add_test_plotter(config['test_plotter_type'], config.get('test_plotter_args', None))
-
-        _log.info("Starting testing...")
-        test_out = trainer.test(model, datamodule=dm)
-        if test_out and len(test_out) > 0:
-            test_results = dict(test_out[0])
-        plotter_metrics = model.get_test_plotter_metrics() if hasattr(model, "get_test_plotter_metrics") else {}
-        test_results.update(plotter_metrics)
-        _log.info(f"Testing completed. Test metrics: {list(test_results.keys())}")
 
     else:
         # Analytical non-gradient model (e.g. PCA, ICA)

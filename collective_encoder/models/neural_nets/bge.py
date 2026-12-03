@@ -42,10 +42,14 @@ class BondGraphEncoderDecoder(CENetBase):
         ``ReduceLROnPlateau``).
     lr_scheduler_args : dict, optional
         Keyword arguments for the learning rate scheduler.
-    loss_fn : torch.nn.Module, optional
-        Reconstruction loss (default: MSE).
     loss_weights : list of float, optional
         Per-output loss weights (length 4).
+    uncertainty_weighting : bool, optional
+        Enable learnable Kendall homoscedastic uncertainty weighting across
+        the four reconstruction tasks (default ``False``).
+    uncertainty_weighting_args : dict, optional
+        Optional keyword arguments for uncertainty weighting (e.g.,
+        ``{"log_var_clamp": (-6.0, 6.0)}``).
     loss_latent_weight : float, optional
         Weight for the latent regularization loss.
     out_labels : list of str, optional
@@ -59,8 +63,9 @@ class BondGraphEncoderDecoder(CENetBase):
     _REQUIRED_ARGS = ['encoder_args', 'decoder_args']
     _OPTIONAL_ARGS = CENetBase._OPTIONAL_ARGS.copy()
     _OPTIONAL_ARGS.update({
-        'loss_fn': nn.MSELoss(),
         'loss_weights': [1.0, 1.0, 1.0, 1.0],
+        'uncertainty_weighting': False,
+        'uncertainty_weighting_args': None,
         'out_labels': ['bond_dist', 'angle', 'dihedral_cos', 'dihedral_sin'],
         'loss_latent_weight': 0.0,
     })
@@ -126,12 +131,20 @@ class BondGraphEncoderDecoder(CENetBase):
         self._init_encoder()
         self._init_decoder()
         
+        uw_args = dict(self.uncertainty_weighting_args or {})
+        encdec_loss = CELossMSEDict({
+            'keys': self.out_labels,
+            'weights': self.loss_weights,
+            'loss_type': 'huber',
+            'huber_beta': 0.05,
+            'uncertainty_weighting': bool(self.uncertainty_weighting),
+            'log_var_clamp': uw_args.get('log_var_clamp', (-6.0, 6.0)),
+        }, **kwargs)
         self.losses = {
-            'encdec': CELossMSEDict({
-                'keys': self.out_labels,
-                'weights': self.loss_weights,
-                }, **kwargs),
+            'encdec': encdec_loss,
         }
+        if self.uncertainty_weighting:
+            self.encdec_loss = encdec_loss
         if self.loss_latent_weight > 0.0:
             self.losses['latent'] = CELossLatent({}, **kwargs)
         
@@ -154,7 +167,12 @@ class BondGraphEncoderDecoder(CENetBase):
     # ------------------------------------------------------------------
     def print_hparams(self):
         super().print_hparams()
-        self.log_msg(f"  loss_fn: {self.loss_fn}")
+        self.log_msg("  reconstruction_loss: huber (beta=0.05)")
+        self.log_msg(f"  uncertainty_weighting: {self.uncertainty_weighting}")
+        if self.uncertainty_weighting and self.uncertainty_weighting_args:
+            self.log_msg(
+                f"  uncertainty_weighting_args: {self.uncertainty_weighting_args}"
+            )
         self.log_msg(f"  loss_weights: {self.loss_weights}")
         self.log_msg(f"  loss_latent_weight: {self.loss_latent_weight}")
         self.log_msg(f"  out_labels: {self.out_labels}")

@@ -9,12 +9,14 @@ save_serial_model: False
 
 # Trainer Settings
 nepochs: 50
+optimizer: Adam
 lrate: 0.001
 weight_decay: 0.0
 nogpu: False
 export_latent: False
-wandb: False
-wandb_project: None
-wandb_entity: None
+logger: csv
+lr_warmup: False
 lr_scheduler: null
+gradient_clip: False
+ema: False
 normIn: False

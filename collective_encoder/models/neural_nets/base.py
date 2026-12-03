@@ -30,6 +30,10 @@ class CENetBase(CEModelBase, pl.LightningModule, ABC):
     _OPTIONAL_ARGS.update({
         "lrate": 1e-3,
         "weight_decay": 0.0,
+        "optimizer": "Adam",
+        "optimizer_args": None,
+        "lr_warmup": False,
+        "lr_warmup_args": None,
         "lr_scheduler": None,
         "lr_scheduler_args": None,
     })
@@ -70,36 +74,132 @@ class CENetBase(CEModelBase, pl.LightningModule, ABC):
         """
         Collect all learnable parameters from the model and its loss modules.
 
+        Deduplicates parameters by object identity so loss modules that are
+        also registered as ``nn.Module`` children are included only once.
+
         Returns
         -------
         list of torch.nn.Parameter
-            Combined list of parameters from ``self.parameters()`` and every
-            loss object in ``self.losses``.
+            Combined list of unique parameters from ``self.parameters()`` and
+            every loss object in ``self.losses``.
         """
-        prams_from_losses = []
+        params = []
+        seen = set()
+        for param in self.parameters():
+            if id(param) not in seen:
+                seen.add(id(param))
+                params.append(param)
         for loss in self.losses.values():
-            prams_from_losses.extend(loss.parameters())
-        return list(self.parameters()) + prams_from_losses
+            for param in loss.parameters():
+                if id(param) not in seen:
+                    seen.add(id(param))
+                    params.append(param)
+        return params
+
+    def _get_param_groups(self):
+        """
+        Split trainable parameters into weight-decayed and non-decayed groups.
+
+        Parameters from normalization layers, embeddings, 1-D tensors (such as
+        biases and scale factors), and learnable loss parameters (such as
+        homoscedastic uncertainty log-variances) are assigned
+        ``weight_decay=0.0``; all remaining parameters use ``self.weight_decay``.
+
+        Returns
+        -------
+        list of dict
+            Parameter group dictionaries suitable for PyTorch optimizers.
+        """
+        no_decay_ids = set()
+        for loss in self.losses.values():
+            for param in loss.parameters():
+                no_decay_ids.add(id(param))
+
+        for module in self.modules():
+            mod_name = type(module).__name__
+            if isinstance(
+                module,
+                (
+                    torch.nn.Embedding,
+                    torch.nn.BatchNorm1d,
+                    torch.nn.BatchNorm2d,
+                    torch.nn.BatchNorm3d,
+                    torch.nn.LayerNorm,
+                    torch.nn.GroupNorm,
+                ),
+            ) or "Norm" in mod_name:
+                for param in module.parameters(recurse=False):
+                    no_decay_ids.add(id(param))
+
+        decay_params = []
+        no_decay_params = []
+        for param in self._get_train_params():
+            if not param.requires_grad:
+                continue
+            if param.ndim < 2 or id(param) in no_decay_ids:
+                no_decay_params.append(param)
+            else:
+                decay_params.append(param)
+
+        groups = []
+        if decay_params:
+            groups.append(
+                {"params": decay_params, "weight_decay": self.weight_decay}
+            )
+        if no_decay_params:
+            groups.append({"params": no_decay_params, "weight_decay": 0.0})
+        return groups
 
     def _build_optimizer(self) -> torch.optim.Optimizer:
         """
         Construct the PyTorch optimizer for training.
 
-        Builds an :class:`torch.optim.Adam` optimizer over
-        :meth:`_get_train_params` using ``self.lrate`` and
-        ``self.weight_decay``. Subclasses may override this method to use a
-        different optimizer.
+        Resolves ``self.optimizer`` from ``torch.optim`` (default ``"Adam"``)
+        and forwards ``self.lrate``, ``self.weight_decay``, and any extra
+        ``self.optimizer_args``. When using ``"AdamW"`` with positive
+        ``self.weight_decay``, automatically excludes biases, normalization
+        layers, embeddings, and learnable loss parameters from weight decay via
+        :meth:`_get_param_groups`.
 
         Returns
         -------
         torch.optim.Optimizer
             Configured optimizer instance.
+
+        Raises
+        ------
+        ValueError
+            If ``self.optimizer`` is not found in ``torch.optim`` or
+            initialization fails.
         """
-        return torch.optim.Adam(
-            self._get_train_params(),
-            lr=self.lrate,
-            weight_decay=self.weight_decay,
-        )
+        opt_name = self.optimizer or "Adam"
+        if not isinstance(opt_name, str) or not hasattr(torch.optim, opt_name):
+            self.raise_error(
+                f"Optimizer '{opt_name}' not found in torch.optim."
+            )
+        opt_cls = getattr(torch.optim, opt_name)
+        opt_kwargs = dict(self.optimizer_args or {})
+
+        if opt_name == "AdamW" and self.weight_decay > 0.0:
+            params = self._get_param_groups()
+            opt_kwargs.setdefault("lr", self.lrate)
+            try:
+                return opt_cls(params, **opt_kwargs)
+            except Exception as e:
+                self.raise_error(
+                    f"Failed to initialize optimizer '{opt_name}' with args "
+                    f"{opt_kwargs}: {e}"
+                )
+
+        opt_kwargs.setdefault("lr", self.lrate)
+        opt_kwargs.setdefault("weight_decay", self.weight_decay)
+        try:
+            return opt_cls(self._get_train_params(), **opt_kwargs)
+        except Exception as e:
+            self.raise_error(
+                f"Failed to initialize optimizer '{opt_name}' with args "
+                f"{opt_kwargs}: {e}"
+            )
 
     def _has_lr_scheduler(self) -> bool:
         """
@@ -126,26 +226,66 @@ class CENetBase(CEModelBase, pl.LightningModule, ABC):
         Configure the PyTorch optimizer and optional learning rate scheduler.
 
         Searches ``torch.optim.lr_scheduler`` for the scheduler class named by
-        ``self.lr_scheduler``. Extracts optional ``frequency`` (default ``1``)
-        and ``metric`` (default ``"val_loss"``) from ``self.lr_scheduler_args``
-        for PyTorch Lightning's scheduler configuration dictionary and forwards
-        all remaining keyword arguments to the scheduler constructor.
+        ``self.lr_scheduler``. Extracts optional ``frequency`` (default ``1``),
+        ``metric`` (default ``"val_loss"``), and ``interval`` (default
+        ``"epoch"``) from ``self.lr_scheduler_args`` for PyTorch Lightning's
+        scheduler configuration dictionary. When ``self.lr_warmup`` is ``True``,
+        reads ``epochs`` and ``start_factor`` (default ``0.01``) from
+        ``self.lr_warmup_args`` and prepends a linear warmup via
+        :class:`torch.optim.lr_scheduler.LinearLR` composed with the primary
+        scheduler using :class:`torch.optim.lr_scheduler.SequentialLR`.
 
         Returns
         -------
         torch.optim.Optimizer or dict
-            The optimizer alone when ``lr_scheduler`` is disabled, or a PyTorch
-            Lightning optimizer/lr_scheduler configuration dictionary.
+            The optimizer alone when neither ``lr_scheduler`` nor ``lr_warmup``
+            is enabled, or a PyTorch Lightning optimizer/lr_scheduler
+            configuration dictionary.
 
         Raises
         ------
         ValueError
-            If the scheduler class is not found in ``torch.optim.lr_scheduler``
-            or if scheduler initialization fails.
+            If ``lr_warmup`` is enabled with invalid ``epochs``, if the
+            scheduler class is not found in ``torch.optim.lr_scheduler``, or if
+            scheduler initialization fails.
         """
         optimizer = self._build_optimizer()
-        if not self._has_lr_scheduler():
+        has_scheduler = self._has_lr_scheduler()
+        use_warmup = bool(self.lr_warmup)
+        warmup_epochs = 0
+        warmup_start_factor = 0.01
+
+        if use_warmup:
+            warmup_args = dict(self.lr_warmup_args or {})
+            warmup_epochs = int(warmup_args.get("epochs", 0))
+            warmup_start_factor = float(warmup_args.get("start_factor", 0.01))
+            if warmup_epochs <= 0:
+                self.raise_error(
+                    "lr_warmup is enabled but lr_warmup_args['epochs'] must be > 0."
+                )
+
+        if not has_scheduler and not use_warmup:
             return optimizer
+
+        sched_kwargs = dict(self.lr_scheduler_args or {})
+        frequency = sched_kwargs.pop("frequency", 1)
+        metric = sched_kwargs.pop("metric", "val_loss")
+        interval = sched_kwargs.pop("interval", "epoch")
+
+        if not has_scheduler:
+            scheduler = torch.optim.lr_scheduler.LinearLR(
+                optimizer,
+                start_factor=warmup_start_factor,
+                total_iters=warmup_epochs,
+            )
+            return {
+                "optimizer": optimizer,
+                "lr_scheduler": {
+                    "scheduler": scheduler,
+                    "interval": interval,
+                    "frequency": frequency,
+                },
+            }
 
         if not isinstance(self.lr_scheduler, str) or not hasattr(
             torch.optim.lr_scheduler, self.lr_scheduler
@@ -156,23 +296,44 @@ class CENetBase(CEModelBase, pl.LightningModule, ABC):
             )
         scheduler_cls = getattr(torch.optim.lr_scheduler, self.lr_scheduler)
 
-        sched_kwargs = dict(self.lr_scheduler_args or {})
-        frequency = sched_kwargs.pop("frequency", 1)
-        metric = sched_kwargs.pop("metric", "val_loss")
-
         try:
-            scheduler = scheduler_cls(optimizer, **sched_kwargs)
+            main_scheduler = scheduler_cls(optimizer, **sched_kwargs)
         except Exception as e:
             self.raise_error(
                 f"Failed to initialize learning rate scheduler "
                 f"'{self.lr_scheduler}' with args {sched_kwargs}: {e}"
             )
 
+        if use_warmup:
+            if isinstance(
+                main_scheduler, torch.optim.lr_scheduler.ReduceLROnPlateau
+            ):
+                self.log_warn(
+                    "lr_warmup cannot be wrapped with ReduceLROnPlateau via "
+                    "SequentialLR; ignoring warmup.",
+                    once=True,
+                )
+                scheduler = main_scheduler
+            else:
+                warmup_scheduler = torch.optim.lr_scheduler.LinearLR(
+                    optimizer,
+                    start_factor=warmup_start_factor,
+                    total_iters=warmup_epochs,
+                )
+                scheduler = torch.optim.lr_scheduler.SequentialLR(
+                    optimizer,
+                    schedulers=[warmup_scheduler, main_scheduler],
+                    milestones=[warmup_epochs],
+                )
+        else:
+            scheduler = main_scheduler
+
         return {
             "optimizer": optimizer,
             "lr_scheduler": {
                 "scheduler": scheduler,
                 "monitor": metric,
+                "interval": interval,
                 "frequency": frequency,
             },
         }
@@ -194,6 +355,7 @@ class CENetBase(CEModelBase, pl.LightningModule, ABC):
         self.log_msg(f"Starting training {type(self).__name__} module")
         self.log_msg("==================================")
         self.log_msg("[Optimization Settings]")
+        self.log_msg(f"  Optimizer          = {self.optimizer}")
         self.log_msg(f"  Learning rate      = {self.lrate}")
         self.log_msg(f"  l2 regularization  = {self.weight_decay}")
         self.log_msg(f"  norm_in            = {self.normIn}")
@@ -204,6 +366,12 @@ class CENetBase(CEModelBase, pl.LightningModule, ABC):
             self.log_msg(f"  LR scheduler       = {self.lr_scheduler} {extra}")
         else:
             self.log_msg("  LR scheduler       = Disabled")
+        if self.lr_warmup:
+            self.log_msg(
+                f"  LR warmup          = Enabled {self.lr_warmup_args or {}}"
+            )
+        else:
+            self.log_msg("  LR warmup          = Disabled")
         self.log_msg("[Hyperparameters]")
         self.print_hparams()
         self.log_msg("==================================")

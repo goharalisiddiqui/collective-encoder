@@ -3,10 +3,120 @@ from typing import Optional
 
 import torch
 from torch import nn, Tensor
-from torch_geometric.nn import MessagePassing
+from torch_geometric.nn import GraphNorm, MessagePassing
 from torch_geometric.utils import softmax
 
 from collective_encoder import TENSOR_PRECISION
+
+
+def build_activation(name: str) -> nn.Module:
+    """Construct a PyTorch activation module from its string identifier.
+
+    Parameters
+    ----------
+    name : str
+        Activation name (case-insensitive). Supported values are ``"elu"``,
+        ``"silu"`` / ``"swish"``, ``"gelu"``, ``"relu"``, and ``"tanh"``.
+
+    Returns
+    -------
+    torch.nn.Module
+        Instantiated activation module.
+
+    Raises
+    ------
+    ValueError
+        If ``name`` is not a supported activation identifier.
+    """
+    key = str(name).strip().lower()
+    if key == "elu":
+        return nn.ELU()
+    if key in ("silu", "swish"):
+        return nn.SiLU()
+    if key == "gelu":
+        return nn.GELU()
+    if key == "relu":
+        return nn.ReLU()
+    if key == "tanh":
+        return nn.Tanh()
+    raise ValueError(
+        f"Unsupported activation '{name}'. Expected one of "
+        "'elu', 'silu', 'gelu', 'relu', 'tanh'."
+    )
+
+
+def build_norm_layer(
+    norm_type: Optional[str],
+    dim: int,
+    dtype: torch.dtype = TENSOR_PRECISION,
+) -> nn.Module:
+    """Construct a node normalization layer from its string identifier.
+
+    Parameters
+    ----------
+    norm_type : str or None
+        Normalization type (case-insensitive). Supported values are
+        ``"batch"`` (:class:`torch.nn.BatchNorm1d`), ``"layer"``
+        (:class:`torch.nn.LayerNorm`), ``"graph"``
+        (:class:`torch_geometric.nn.GraphNorm`), and ``"none"`` / ``None``
+        (:class:`torch.nn.Identity`).
+    dim : int
+        Feature dimension to normalize.
+    dtype : torch.dtype, default=TENSOR_PRECISION
+        Data type for normalization parameters.
+
+    Returns
+    -------
+    torch.nn.Module
+        Instantiated normalization module.
+
+    Raises
+    ------
+    ValueError
+        If ``norm_type`` is not a supported normalization identifier.
+    """
+    if norm_type is None:
+        return nn.Identity()
+    key = str(norm_type).strip().lower()
+    if key == "batch":
+        return nn.BatchNorm1d(dim, dtype=dtype)
+    if key == "layer":
+        return nn.LayerNorm(dim, dtype=dtype)
+    if key == "graph":
+        return GraphNorm(dim).to(dtype=dtype)
+    if key in ("none", "identity", ""):
+        return nn.Identity()
+    raise ValueError(
+        f"Unsupported norm_type '{norm_type}'. Expected one of "
+        "'batch', 'layer', 'graph', 'none'."
+    )
+
+
+def apply_norm(
+    norm: nn.Module,
+    h: Tensor,
+    batch: Optional[Tensor] = None,
+) -> Tensor:
+    """Apply a normalization module to node features, forwarding ``batch`` for ``GraphNorm``.
+
+    Parameters
+    ----------
+    norm : torch.nn.Module
+        Normalization module created by :func:`build_norm_layer`.
+    h : torch.Tensor
+        Node feature tensor of shape ``(N, D)``.
+    batch : torch.Tensor, optional
+        Graph assignment vector of shape ``(N,)`` used when ``norm`` is a
+        :class:`torch_geometric.nn.GraphNorm`.
+
+    Returns
+    -------
+    torch.Tensor
+        Normalized node feature tensor of shape ``(N, D)``.
+    """
+    if isinstance(norm, GraphNorm):
+        return norm(h, batch)
+    return norm(h)
 
 
 class ScalarFeatureEmbedding(nn.Module):
@@ -135,7 +245,14 @@ class AttentionMP(MessagePassing):
 
         self.attn_drop = nn.Dropout(dropout)
 
-    def forward(self, x: Tensor, edge_index: Tensor, edge_attr: Optional[Tensor]) -> Tensor:
+    def forward(
+        self,
+        x: Tensor,
+        edge_index: Tensor,
+        edge_attr: Optional[Tensor],
+        u: Optional[Tensor] = None,
+        batch: Optional[Tensor] = None,
+    ) -> Tensor:
         """Propagate attention-weighted messages across the graph.
 
         Parameters
@@ -146,6 +263,12 @@ class AttentionMP(MessagePassing):
             Graph connectivity in COO format of shape ``(2, E)``.
         edge_attr : torch.Tensor, optional
             Edge feature matrix of shape ``(E, edge_feat_dim)``.
+        u : torch.Tensor, optional
+            Optional global graph attributes (accepted for PyG ``MetaLayer``
+            compatibility; unused).
+        batch : torch.Tensor, optional
+            Optional node-to-graph batch vector (accepted for PyG ``MetaLayer``
+            compatibility; unused).
 
         Returns
         -------
@@ -156,7 +279,7 @@ class AttentionMP(MessagePassing):
         if edge_index.numel() == 0:
             return x  # no edges
 
-        return self.propagate(edge_index, x=x, edge_attr=edge_attr)
+        return self.propagate(edge_index, x=x, edge_attr=edge_attr, x_orig=x)
 
     def message(self, x_i: Tensor, x_j: Tensor, edge_attr: Tensor, index: Tensor) -> Tensor:
         """Compute multi-head attention-weighted edge messages.
@@ -199,7 +322,7 @@ class AttentionMP(MessagePassing):
               
         return msg
 
-    def update(self, aggr_out: Tensor, x_i: Tensor, index: Tensor) -> Tensor:
+    def update(self, aggr_out: Tensor, x_orig: Tensor) -> Tensor:
         """Combine aggregated neighbor messages with projected node features via a learned gate.
 
         Parameters
@@ -207,25 +330,19 @@ class AttentionMP(MessagePassing):
         aggr_out : torch.Tensor
             Sum-aggregated incoming messages per node of shape
             ``(N, hidden_dim)``.
-        x_i : torch.Tensor
-            Target node features gathered along edges of shape
-            ``(E, node_feat_dim)``.
-        index : torch.Tensor
-            Target node indices per edge of shape ``(E,)``.
+        x_orig : torch.Tensor
+            Original per-node features of shape ``(N, node_feat_dim)``,
+            projected once per node to avoid degree-proportional scaling.
 
         Returns
         -------
         torch.Tensor
             Gated updated node embeddings of shape ``(N, hidden_dim)``.
         """
-        # aggr_out: (N, heads, d_head)
-        n_msg_all = self.node_msg(x_i)
-        n_msg = torch.zeros_like(aggr_out)
-        n_msg.index_add_(0, index, n_msg_all)
-
-        beta = self.beta(torch.cat([n_msg, aggr_out, n_msg - aggr_out], dim=-1))  # (N, heads, 1)
-        out = beta * n_msg + (1 - beta) * aggr_out  # (N, heads, d_head)
-        out = out.view(-1, self.hidden_dim)  # (N, hidden_dim)
+        n_msg = self.node_msg(x_orig)
+        beta = self.beta(torch.cat([n_msg, aggr_out, n_msg - aggr_out], dim=-1))
+        out = beta * n_msg + (1 - beta) * aggr_out
+        out = out.view(-1, self.hidden_dim)
         return out
 
 class EdgeModel(nn.Module):
