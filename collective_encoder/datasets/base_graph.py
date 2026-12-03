@@ -475,16 +475,44 @@ class BaseGraphDataset(BaseDataset, Dataset, ABC):
         """
         Return array of data to be normalized.
 
+        Streams per-graph feature means without retaining all loaded graphs in
+        memory simultaneously.
+
         Returns
         -------
         numpy.ndarray
             Flattened array containing node and edge features for normalizer fitting.
         """
-        graphs = self._load_all_graphs()
-        data_to_normalize = []
-        for data in graphs:
-            node_feats = data.x.numpy()
-            edge_feats = data.edge_attr.numpy()
-            data_to_normalize.append(np.hstack([node_feats.mean(axis=0), edge_feats.mean(axis=0)]))
-        data_to_normalize = np.vstack(data_to_normalize)
-        return data_to_normalize
+        n_total = self.len()
+        if n_total == 0:
+            return np.empty((0, 0), dtype=np.float64)
+
+        def _graph_norm_row(idx: int) -> np.ndarray:
+            data = self.get(idx)
+            node_feats = data.x.detach().cpu().numpy()
+            edge_feats = data.edge_attr.detach().cpu().numpy()
+            return np.hstack([node_feats.mean(axis=0), edge_feats.mean(axis=0)])
+
+        if self.precompute_graphs and self.parallel and n_total >= 8:
+            n_workers = min(8, os.cpu_count() or 1, n_total)
+            with ThreadPoolExecutor(max_workers=n_workers) as executor:
+                rows = list(
+                    tqdm(
+                        executor.map(_graph_norm_row, range(n_total)),
+                        total=n_total,
+                        desc="Computing norm stats",
+                        disable=not self.verbose,
+                        dynamic_ncols=True,
+                    )
+                )
+        else:
+            rows = [
+                _graph_norm_row(idx)
+                for idx in tqdm(
+                    range(n_total),
+                    desc="Computing norm stats",
+                    disable=not self.verbose,
+                    dynamic_ncols=True,
+                )
+            ]
+        return np.vstack(rows)

@@ -12,6 +12,7 @@ from torch_geometric.data import Batch, Data
 
 from collective_encoder import TENSOR_PRECISION
 from collective_encoder.callbacks import EMACallback
+from collective_encoder.datasets.bondgraph import _attach_graph_label
 from collective_encoder.loggers import CSVPlotLogger
 from collective_encoder.losses.mse_dict import CELossMSEDict
 from collective_encoder.models.neural_nets.ae_net import AE
@@ -717,3 +718,25 @@ def test_wandb_finish_runs_after_trainer_test(tmp_path, monkeypatch) -> None:
     )
     assert saved_files == [(run_cfg_path, run_dir, "now")]
     assert os.path.isdir(os.path.join(run_dir, "csv_logs"))
+
+
+def test_attach_graph_label_clones_sliced_storage(tmp_path) -> None:
+    """_attach_graph_label must clone label slices so saved .pt files don't embed parent arrays."""
+    big_bonds = torch.randn((1000, 25), dtype=TENSOR_PRECISION)
+    big_angles = torch.randn((1000, 76), dtype=TENSOR_PRECISION)
+    g = Data(
+        x=torch.zeros((4, 3), dtype=TENSOR_PRECISION),
+        edge_index=torch.tensor([[0, 1], [1, 0]], dtype=torch.long),
+        edge_attr=torch.zeros((2, 3), dtype=TENSOR_PRECISION),
+    )
+    _attach_graph_label(
+        g,
+        {"bonds": big_bonds[0].reshape(1, -1), "angles": big_angles[0].reshape(1, -1)},
+        dtype=TENSOR_PRECISION,
+    )
+    out_file = tmp_path / "graph_0.pt"
+    torch.save(g, out_file)
+    reloaded = torch.load(out_file, weights_only=False)
+    for attr in ("y_bonds", "y_angles"):
+        t = reloaded[attr]
+        assert t.untyped_storage().nbytes() == t.nelement() * t.element_size()

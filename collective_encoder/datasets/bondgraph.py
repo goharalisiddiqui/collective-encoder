@@ -60,9 +60,9 @@ def _attach_graph_label(
     if isinstance(label, dict):
         for k, v in label.items():
             attr_name = k if k.startswith(f"{prefix}_") else f"{prefix}_{k}"
-            graph[attr_name] = torch.as_tensor(v, dtype=dtype).reshape(1, -1)
+            graph[attr_name] = torch.as_tensor(v, dtype=dtype).reshape(1, -1).clone()
     else:
-        graph[prefix] = torch.as_tensor(label, dtype=dtype)
+        graph[prefix] = torch.as_tensor(label, dtype=dtype).clone()
     return graph
 
 
@@ -220,12 +220,21 @@ class BondGraphDataset(BaseGraphDataset, Dataset):
         return labels
 
     def _get_label_at(self, idx: int):
-        """Extract the label (dict or array/tensor) for structure ``idx``."""
+        """Extract a standalone copy of the label (dict or array/tensor) for structure ``idx``."""
         if self.labels is None:
             return None
         if isinstance(self.labels, dict):
-            return {k: v[idx].reshape(1, -1) for k, v in self.labels.items()}
-        return self.labels[idx]
+            out = {}
+            for k, v in self.labels.items():
+                item = v[idx].reshape(1, -1)
+                out[k] = (
+                    item.clone()
+                    if torch.is_tensor(item)
+                    else np.array(item, copy=True)
+                )
+            return out
+        item = self.labels[idx]
+        return item.clone() if torch.is_tensor(item) else np.array(item, copy=True)
 
     def _compute_graph(self, idx: int) -> Data:
         graph = _compute_graph(self.structures[idx], self.bond_indices)
