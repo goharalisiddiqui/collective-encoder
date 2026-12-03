@@ -1,6 +1,6 @@
 import os
 from abc import ABC, abstractmethod
-from multiprocessing import Pool
+from concurrent.futures import ThreadPoolExecutor
 from typing import List, Tuple, Dict
 
 import numpy as np
@@ -403,35 +403,30 @@ class BaseGraphDataset(BaseDataset, Dataset, ABC):
         raw_lbl_entries: List[Tuple[str, object]] = [None] * n_total if extract_labels else []
 
         if self.precompute_graphs and self.parallel and n_total >= 8:
-            n_workers = min(16, os.cpu_count() or 1, n_total)
-            all_indices = list(range(n_total))
-            chunks = [all_indices[i::n_workers] for i in range(n_workers)]
-            chunks = [c for c in chunks if c]
-            args = [
-                (
-                    i,
-                    chunk,
-                    self.precompute_graphs_dir,
-                    self._GRAPH_LABEL_PREFIX,
-                    extract_labels,
-                    self.verbose,
+            # Use threaded I/O rather than POSIX fork() Pool to avoid deadlocks
+            # after CUDA, W&B, or PyTorch DataLoader workers are initialized.
+            n_workers = min(8, os.cpu_count() or 1, n_total)
+
+            def _load_one(idx: int):
+                g = self.get(idx)
+                lbl = (
+                    _extract_graph_label(g, self._GRAPH_LABEL_PREFIX)
+                    if extract_labels
+                    else None
                 )
-                for i, chunk in enumerate(chunks)
-            ]
-            with Pool(processes=len(args)) as pool:
-                for chunk_res in tqdm(
-                    pool.imap(_load_graphs_worker, args),
-                    total=len(args),
-                    position=len(args),
+                return idx, g, lbl
+
+            with ThreadPoolExecutor(max_workers=n_workers) as executor:
+                for idx, g, lbl in tqdm(
+                    executor.map(_load_one, range(n_total)),
+                    total=n_total,
                     desc="Loading graphs",
-                    leave=True,
                     disable=not self.verbose,
                     dynamic_ncols=True,
                 ):
-                    for idx, g_dict, lbl in chunk_res:
-                        graphs[idx] = _ipc_dict_to_graph(g_dict)
-                        if extract_labels:
-                            raw_lbl_entries[idx] = _restore_label_tensors(lbl)
+                    graphs[idx] = g
+                    if extract_labels:
+                        raw_lbl_entries[idx] = lbl
         else:
             for idx in tqdm(
                 range(n_total),

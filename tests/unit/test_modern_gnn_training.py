@@ -614,18 +614,30 @@ def test_setup_logger_strict_schema_and_always_csv(tmp_path, monkeypatch) -> Non
 
 
 def test_wandb_finish_runs_after_trainer_test(tmp_path, monkeypatch) -> None:
-    """wandb.finish() runs after trainer.test() so test metrics & plots reach W&B."""
+    """W&B logs run config + run_config.yaml before training and calls finish() after test()."""
     events = []
+    logged_hparams = []
+    saved_files = []
     dm = _DummyTabDataModule()
     monkeypatch.setattr(
         "collective_encoder.ce_run_base.load_datamodule",
         lambda config, metargs: dm,
     )
 
+    class _DummyExperiment:
+        def save(self, path, base_path=None, policy=None):
+            saved_files.append((path, base_path, policy))
+            events.append("save_run_config")
+
     class _DummyWandbLogger(pl.loggers.Logger):
         def __init__(self, **kwargs):
             super().__init__()
             self.kwargs = kwargs
+            self._experiment = _DummyExperiment()
+
+        @property
+        def experiment(self):
+            return self._experiment
 
         @property
         def name(self):
@@ -636,7 +648,9 @@ def test_wandb_finish_runs_after_trainer_test(tmp_path, monkeypatch) -> None:
             return "0"
 
         def log_hyperparams(self, params):
-            pass
+            logged_hparams.append(params)
+            if isinstance(params, dict) and "network_type" in params:
+                events.append("log_run_config")
 
         def log_metrics(self, metrics, step=None):
             pass
@@ -660,6 +674,10 @@ def test_wandb_finish_runs_after_trainer_test(tmp_path, monkeypatch) -> None:
 
     run_dir = str(tmp_path / "wb_order_run")
     os.makedirs(run_dir, exist_ok=True)
+    run_cfg_path = os.path.join(run_dir, "run_config.yaml")
+    with open(run_cfg_path, "w") as f:
+        f.write("nepochs: 1\nnetwork_type: AE\n")
+
     config = {
         "nepochs": 1,
         "nogpu": True,
@@ -683,5 +701,19 @@ def test_wandb_finish_runs_after_trainer_test(tmp_path, monkeypatch) -> None:
     }
 
     run_training_experiment(config, metargs)
-    assert events == ["test_start", "test_end", "wandb_finish"]
+    assert events == [
+        "log_run_config",
+        "save_run_config",
+        "test_start",
+        "test_end",
+        "wandb_finish",
+    ]
+    assert any(
+        isinstance(p, dict)
+        and p.get("network_type") == "AE"
+        and p.get("logger") == "wandb"
+        and p.get("nepochs") == 1
+        for p in logged_hparams
+    )
+    assert saved_files == [(run_cfg_path, run_dir, "now")]
     assert os.path.isdir(os.path.join(run_dir, "csv_logs"))

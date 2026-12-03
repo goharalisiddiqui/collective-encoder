@@ -1,7 +1,8 @@
+import copy
 import logging
 import os
 import shutil
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 import yaml
 
 _log = logging.getLogger(__name__)
@@ -97,6 +98,39 @@ def _setup_logger(config: dict, run_dir: str):
     )
 
 
+def _log_run_config_to_wandb(
+    wandb_loggers: List[Any],
+    config: Dict[str, Any],
+    run_dir: str,
+) -> None:
+    """
+    Log the full run configuration and ``run_config.yaml`` to active W&B loggers.
+
+    Parameters
+    ----------
+    wandb_loggers : list of WandbLogger
+        Active Weights & Biases logger instances attached to the trainer.
+    config : dict of str to Any
+        Full resolved training configuration dictionary.
+    run_dir : str
+        Run output directory that may contain ``run_config.yaml``.
+    """
+    run_config_file = os.path.join(run_dir, "run_config.yaml")
+    has_config_file = os.path.isfile(run_config_file)
+    for wb_logger in wandb_loggers:
+        try:
+            wb_logger.log_hyperparams(copy.deepcopy(config))
+        except Exception as e:
+            _log.warning(f"Could not log run config hyperparameters to W&B: {e}")
+        if has_config_file:
+            try:
+                exp = getattr(wb_logger, "experiment", None)
+                if exp is not None and hasattr(exp, "save"):
+                    exp.save(run_config_file, base_path=run_dir, policy="now")
+            except Exception as e:
+                _log.warning(f"Could not upload run_config.yaml to W&B: {e}")
+
+
 def run_training_experiment(
     config: Dict[str, Any],
     metargs: Dict[str, Any],
@@ -125,6 +159,17 @@ def run_training_experiment(
     dm = crb.load_datamodule(config, metargs)
     model = crb.load_model(config, metargs, dm)
     run_dir = metargs['run_dir']
+
+    # Pre-compute normalization statistics before CUDA / W&B / DataLoader
+    # workers initialize to avoid lazy scaler fitting inside sanity checks.
+    if (
+        getattr(model, "normIn", False)
+        and not getattr(model, "normSet", False)
+        and hasattr(model, "set_norm")
+        and hasattr(dm, "get_scaler_mean")
+    ):
+        _log.info("Pre-computing input normalization statistics from datamodule...")
+        model.set_norm(dm)
 
     test_results = {}
     best_val_loss = float('inf')
@@ -204,11 +249,14 @@ def run_training_experiment(
         trainer = pl.Trainer(**trainargs)
 
         nepochs = config.get('nepochs', 50)
-        has_wandb_logger = any(
-            isinstance(lg, WandbLogger)
-            for lg in getattr(trainer, 'loggers', [])
-        )
+        wandb_loggers = [
+            lg for lg in getattr(trainer, 'loggers', [])
+            if isinstance(lg, WandbLogger)
+        ]
         try:
+            if wandb_loggers:
+                _log_run_config_to_wandb(wandb_loggers, config, run_dir)
+
             if nepochs > 0:
                 _log.info("Starting training for %d epochs...", nepochs)
                 trainer.fit(model, datamodule=dm)
@@ -247,7 +295,7 @@ def run_training_experiment(
             test_results.update(plotter_metrics)
             _log.info(f"Testing completed. Test metrics: {list(test_results.keys())}")
         finally:
-            if has_wandb_logger:
+            if wandb_loggers:
                 try:
                     import wandb
                     wandb.finish()
