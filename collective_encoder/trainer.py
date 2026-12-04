@@ -286,7 +286,9 @@ def run_training_experiment(
             _log.info("Starting testing...")
             if nepochs > 0 and best_checkpoint_path != "" and os.path.exists(best_checkpoint_path):
                 _log.info("Testing best checkpoint: %s", best_checkpoint_path)
-                test_out = trainer.test(model, datamodule=dm, ckpt_path="best")
+                test_out = trainer.test(
+                    model, datamodule=dm, ckpt_path="best", weights_only=False
+                )
             else:
                 test_out = trainer.test(model, datamodule=dm)
             if test_out and len(test_out) > 0:

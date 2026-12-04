@@ -556,14 +556,19 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
 
     def get_scaler_scale(self):
         """
-        Return the per-feature scale factor from the fitted target scaler.
+        Return the per-feature scale divisor from the fitted target scaler.
 
         Returns
         -------
         numpy.ndarray
-            Scale array ``target_scaler.scale_``.
+            ``data_range_`` (``max - min``) for ``'minmax'`` scaling, or
+            ``scale_`` (standard deviation) for ``'standard'`` scaling, so
+            ``(x - get_scaler_mean()) / get_scaler_scale()`` normalizes inputs
+            consistently for both scaler types.
         """
         self.fit_target_scaler()
+        if self.norm_type == 'minmax':
+            return self.target_scaler.data_range_
         return self.target_scaler.scale_
 
     # Dataset information methods

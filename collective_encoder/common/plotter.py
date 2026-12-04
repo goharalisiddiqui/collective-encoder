@@ -1028,7 +1028,7 @@ class BasePlotter(CEModule, ABC):
                 continue
             x_data = np.stack([vals[x] for x in x_labels], axis=1)
             y_data = np.stack([vals[y] for y in y_labels], axis=1)
-            fig, axes, corr_matrix = self.plot_correlation(
+            fig, axes, corr_matrix = self._plot_correlation(
                 x_data, y_data,
                 x_labels=x_labels, 
                 y_labels=y_labels, 

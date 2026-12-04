@@ -740,3 +740,128 @@ def test_attach_graph_label_clones_sliced_storage(tmp_path) -> None:
     for attr in ("y_bonds", "y_angles"):
         t = reloaded[attr]
         assert t.untyped_storage().nbytes() == t.nelement() * t.element_size()
+
+
+def test_datamodule_minmax_get_scaler_scale_returns_data_range() -> None:
+    """For norm_type='minmax', (x - get_scaler_mean()) / get_scaler_scale() must map into [0, 1]."""
+    from sklearn.preprocessing import MinMaxScaler
+
+    from collective_encoder.datamodules.base import BaseDataModule
+
+    class _StubDM(BaseDataModule):
+        def _calculate_indices(self):
+            pass
+
+        def _create_datasets(self):
+            pass
+
+    x = np.array([[1.0, 10.0], [1.2, 20.0], [1.5, 30.0]], dtype=np.float64)
+    scaler = MinMaxScaler().fit(x)
+
+    dm = _StubDM.__new__(_StubDM)
+    dm.norm_type = "minmax"
+    dm.target_scaler = scaler
+    dm.fit_target_scaler = lambda: None
+
+    normed = (x - dm.get_scaler_mean()) / dm.get_scaler_scale()
+    assert np.allclose(normed.min(axis=0), [0.0, 0.0])
+    assert np.allclose(normed.max(axis=0), [1.0, 1.0])
+
+
+def test_bge_trainer_test_loads_best_ckpt_with_pyg_hparams(tmp_path, monkeypatch) -> None:
+    """trainer.test(ckpt_path='best', weights_only=False) reloads BGE checkpoints containing PyG Data."""
+    from torch_geometric.loader import DataLoader as PyGDataLoader
+
+    tmpl, lbl = _make_symmetric_ring_template(n_atoms=5)
+    graphs = _make_bge_batch(tmpl, lbl, batch_size=6, species_id=0).to_data_list()
+
+    class _DummyGraphDataset:
+        num_node_features = tmpl.x.size(1)
+        num_edge_features = 3
+
+        def get_template_graph(self, k=2):
+            return tmpl
+
+        def get_label_indices(self):
+            return lbl
+
+    class _DummyBGEDataModule(pl.LightningDataModule):
+        def __init__(self) -> None:
+            super().__init__()
+            self.batch_size = 2
+            self.dataset_type = "GRAPH"
+            self.train_data = _DummyGraphDataset()
+            self.val_data = self.train_data
+            self.test_data = self.train_data
+
+        def get_any_dataset(self):
+            return self.train_data
+
+        def get_datapoint_shape(self):
+            return (tmpl.x.size(1) + 3,)
+
+        def train_dataloader(self):
+            return PyGDataLoader(graphs[:4], batch_size=2)
+
+        def val_dataloader(self):
+            return PyGDataLoader(graphs[4:5], batch_size=1)
+
+        def test_dataloader(self):
+            return PyGDataLoader(graphs[5:], batch_size=1)
+
+    dm = _DummyBGEDataModule()
+    monkeypatch.setattr(
+        "collective_encoder.ce_run_base.load_datamodule",
+        lambda config, metargs: dm,
+    )
+
+    run_dir = str(tmp_path / "bge_best_ckpt_test")
+    os.makedirs(run_dir, exist_ok=True)
+    config = {
+        "nepochs": 2,
+        "nogpu": True,
+        "optimizer": "AdamW",
+        "lrate": 1e-3,
+        "ema": True,
+        "ema_args": {"decay": 0.9, "warmup_steps": 1},
+        "early_stopping": False,
+        "network_type": "BGE",
+        "network_args": {
+            "normIn": False,
+            "encoder_args": {
+                "latent_dim": 4,
+                "hidden_dim": 8,
+                "num_layers": 1,
+                "heads": 2,
+                "set2set_steps": 1,
+            },
+            "decoder_args": {
+                "template_khop": 2,
+                "node_embed_dim": 8,
+                "edge_embed_dim": 8,
+                "hidden_dim": 8,
+                "num_layers": 1,
+                "heads": 2,
+                "final_mlp_layers": 1,
+            },
+        },
+    }
+    metargs = {
+        "run_dir": run_dir,
+        "verbose": False,
+        "root_logger_name": "trainer",
+    }
+
+    res = run_training_experiment(config, metargs)
+    best_ckpt = os.path.join(run_dir, "checkpoints", "best.ckpt")
+    assert os.path.isfile(best_ckpt)
+    assert res["best_checkpoint_path"] != ""
+    assert "test_mae" in res["test_results"]
+
+    reloaded = BondGraphEncoderDecoder.load_from_checkpoint(best_ckpt)
+    reloaded.eval()
+    batch = Batch.from_data_list(graphs[:2])
+    with torch.no_grad():
+        out, z, _ = reloaded(batch)
+    assert z.shape == (2, 4)
+    assert set(out.keys()) == {"bond_dist", "angle", "dihedral_cos", "dihedral_sin"}
