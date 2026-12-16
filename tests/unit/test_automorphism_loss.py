@@ -74,10 +74,11 @@ def _atoms_to_bge_graph(
 
     bonds_arr = torch.tensor([b[2] for b in assembled], dtype=TENSOR_PRECISION)
     ea_np = edge_attr.detach().cpu().numpy()
-    angles_arr = torch.tensor(ea_np[ea_np[:, 0] == 1.0, 2], dtype=TENSOR_PRECISION)
-    torsions_np = ea_np[ea_np[:, 1] == 1.0, 2]
-    cos_t = torch.tensor(np.cos(torsions_np), dtype=TENSOR_PRECISION)
-    sin_t = torch.tensor(np.sin(torsions_np), dtype=TENSOR_PRECISION)
+    angle_mask = ea_np[:, 0] == 1.0
+    torsion_mask = ea_np[:, 1] == 1.0
+    angles_arr = torch.tensor(ea_np[angle_mask, 2], dtype=TENSOR_PRECISION)
+    cos_t = torch.tensor(ea_np[torsion_mask, 3], dtype=TENSOR_PRECISION)
+    sin_t = torch.tensor(ea_np[torsion_mask, 4], dtype=TENSOR_PRECISION)
 
     g = Data(
         x=x,
@@ -190,7 +191,7 @@ def test_encoder_invariance_and_zero_aligned_loss_under_d6() -> None:
     # Verify BondGraphEncoder is strictly invariant across all 12 D6 permutations
     encoder = BondGraphEncoder(
         node_feat=3,
-        edge_feat=3,
+        edge_feat=5,
         latent_dim=8,
         node_embed_dim=16,
         edge_embed_dim=16,
@@ -198,6 +199,7 @@ def test_encoder_invariance_and_zero_aligned_loss_under_d6() -> None:
         num_layers=2,
         heads=2,
         set2set_steps=2,
+        update_edges=True,
     )
     encoder.eval()
 
@@ -292,7 +294,7 @@ def _build_multispecies_bge(
         },
         "encoder_args": {
             "node_feat": 3,
-            "edge_feat": 3,
+            "edge_feat": 5,
             "latent_dim": 8,
             "node_embed_dim": 16,
             "edge_embed_dim": 16,
@@ -300,6 +302,7 @@ def _build_multispecies_bge(
             "num_layers": 2,
             "heads": 2,
             "set2set_steps": 2,
+            "update_edges": True,
         },
         "decoder_args": {
             "template_khop": 2,
@@ -422,7 +425,7 @@ def test_benzene_automorphism_loss_breaks_orbit_average_collapse() -> None:
             "automorphism_loss": use_automorphism,
             "encoder_args": {
                 "node_feat": 3,
-                "edge_feat": 3,
+                "edge_feat": 5,
                 "latent_dim": 8,
                 "node_embed_dim": 16,
                 "edge_embed_dim": 16,
@@ -498,3 +501,58 @@ def test_benzene_automorphism_loss_breaks_orbit_average_collapse() -> None:
         f"Expected ~2x+ reduction over baseline ({baseline_mae:.4f}), "
         f"got {automorphism_mae:.4f}"
     )
+
+
+def test_continuous_torsion_edge_features_across_pi_branch_cut() -> None:
+    """5-column edge_attr encodes torsions continuously as (cos, sin) across ±pi."""
+    import MDAnalysis as mda
+
+    from collective_encoder.datalabelers.topology import TopologyLabeler
+
+    def _butane_chain(phi: float) -> ase.Atoms:
+        pos = np.array(
+            [
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 0.0],
+                [1.5, 0.0, 0.0],
+                [1.5, np.cos(phi), np.sin(phi)],
+            ],
+            dtype=np.float64,
+        )
+        return ase.Atoms(numbers=[6, 6, 6, 6], positions=pos)
+
+    bonds = [(0, 1), (1, 2), (2, 3)]
+    eps = 0.01
+    atoms_pos = _butane_chain(np.pi - eps)
+    atoms_neg = _butane_chain(-np.pi + eps)
+
+    _, ea_pos, _, _, _ = angle_and_torsion_edges(
+        atoms_pos, assemble_bonds(atoms_pos, bonds), dtype=TENSOR_PRECISION
+    )
+    _, ea_neg, _, _, _ = angle_and_torsion_edges(
+        atoms_neg, assemble_bonds(atoms_neg, bonds), dtype=TENSOR_PRECISION
+    )
+
+    assert ea_pos.shape[1] == 5
+    ang_mask = ea_pos[:, 0] == 1.0
+    tor_mask = ea_pos[:, 1] == 1.0
+    assert ang_mask.any() and tor_mask.any()
+
+    # Orthogonal layout checks
+    assert torch.all(ea_pos[ang_mask, 3:] == 0.0)
+    assert torch.all(ea_pos[tor_mask, 2] == 0.0)
+    unit_norm = ea_pos[tor_mask, 3].pow(2) + ea_pos[tor_mask, 4].pow(2)
+    torch.testing.assert_close(unit_norm, torch.ones_like(unit_norm))
+
+    # Continuity across ±pi: distance must be O(2 * eps), NOT ~2*pi
+    max_diff = (ea_pos[tor_mask] - ea_neg[tor_mask]).abs().max().item()
+    assert max_diff < 0.03, f"Expected continuous torsion edge_attr across ±pi, got {max_diff}"
+
+    # Verify TopologyLabeler matches the 5-column edge_attr directly
+    u = mda.Universe.empty(4, n_residues=1, atom_resindex=[0, 0, 0, 0], trajectory=True)
+    u.add_TopologyAttr("bonds", bonds)
+    u.atoms.positions = atoms_pos.get_positions()
+    labeler = TopologyLabeler(u, args={})
+    lbl = labeler.compute()
+    assert np.allclose(lbl["cos_torsions"], np.cos(np.pi - eps), atol=1e-6)
+    assert np.allclose(np.abs(lbl["sin_torsions"]), np.sin(eps), atol=1e-6)

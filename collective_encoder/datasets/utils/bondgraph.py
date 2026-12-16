@@ -1,3 +1,4 @@
+import math
 from typing import List, Tuple, Dict, Optional
 
 import numpy as np
@@ -93,9 +94,9 @@ def angle_and_torsion_edges(atoms: ase.Atoms,
                             ):
     '''
     Compute angle and torsion edges for bond graph. Edges connect bonds that share an atom (angle edges) or are separated by one bond (torsion edges).
-    Edge features:
-    - For angle edges: [1.0, 0.0, angle_value] where angle_value is the bond angle in radians.
-    - For torsion edges: [0.0, 1.0, torsion_value] where torsion_value is the dihedral angle in radians.
+    Edge features (5 orthogonal columns: ``[is_angle, is_torsion, angle, cos_torsion, sin_torsion]``):
+    - For angle edges: ``[1.0, 0.0, angle_value, 0.0, 0.0]`` where ``angle_value`` is the bond angle in radians.
+    - For torsion edges: ``[0.0, 1.0, 0.0, cos(torsion), sin(torsion)]`` using continuous circular encoding without a ``±pi`` branch-cut discontinuity.
     
     Parameters
     ----------
@@ -106,8 +107,8 @@ def angle_and_torsion_edges(atoms: ase.Atoms,
 
     Returns
     -------
-    Tuple[Tensor, Tensor, Tensor]
-        Edge index tensor, edge attribute tensor, and atom indices for angle/torsion edges.
+    Tuple[Tensor, Tensor, Dict[Tuple[int, int], int], List[List[int]], List[List[int]]]
+        Edge index tensor, 5-column edge attribute tensor, bond index map, and atom indices for angle/torsion edges.
     '''
     # Map bond (i,j) with i<j to bond index
     bond_index_map: Dict[Tuple[int, int], int] = {}
@@ -156,7 +157,7 @@ def angle_and_torsion_edges(atoms: ase.Atoms,
                 for s, t in [(bi, bj), (bj, bi)]:
                     edge_index_src.append(s)
                     edge_index_dst.append(t)
-                    edge_attr.append([1.0, 0.0, angle])
+                    edge_attr.append([1.0, 0.0, angle, 0.0, 0.0])
                     angle_atoms.append([other_i, shared_atom, other_j])
 
     # Torsion edges (bonds separated by exactly one bond: i-j and k-l with j-k bond existing)
@@ -184,18 +185,19 @@ def angle_and_torsion_edges(atoms: ase.Atoms,
                 if (k, l) not in bond_index_map:
                     continue
                 b_right = bond_index_map[(k, l)]
-                # dihedral i-j-k-l
+                # dihedral i-j-k-l encoded continuously as (cos, sin)
                 angle = dihedral(pos[i], pos[j], pos[k], pos[l])
-                # angle = 0.5 + math.cos(angle - 1.25) # Following https://doi.org/10.1073/pnas.1600917113
+                cos_val = math.cos(angle)
+                sin_val = math.sin(angle)
                 for s, t in [(b_left, b_right), (b_right, b_left)]:
                     edge_index_src.append(s)
                     edge_index_dst.append(t)
-                    edge_attr.append([0.0, 1.0, angle])
+                    edge_attr.append([0.0, 1.0, 0.0, cos_val, sin_val])
                     torsion_atoms.append([i, j, k, l])
 
     if len(edge_index_src) == 0:
         edge_index = torch.empty((2, 0), dtype=torch.long)
-        edge_attr_t = torch.empty((0, 3), dtype=dtype)
+        edge_attr_t = torch.empty((0, 5), dtype=dtype)
     else:
         edge_index = torch.tensor([edge_index_src, edge_index_dst], dtype=torch.long)
         edge_attr_t = torch.tensor(edge_attr, dtype=dtype)

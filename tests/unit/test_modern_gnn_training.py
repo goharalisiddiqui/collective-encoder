@@ -22,7 +22,6 @@ from collective_encoder.models.neural_nets.modules.graph_decoder import (
 )
 from collective_encoder.models.neural_nets.modules.graph_encoder import (
     BondGraphEncoder,
-    BondGraphEncoderV2,
 )
 from collective_encoder.models.neural_nets.modules.mp_modules import AttentionMP
 from collective_encoder.trainer import _setup_logger, run_training_experiment
@@ -310,13 +309,13 @@ def test_attention_mp_degree_invariant_self_message() -> None:
 
 
 @pytest.mark.parametrize("norm_type", ["batch", "layer", "graph"])
-@pytest.mark.parametrize("encoder_cls", [BondGraphEncoder, BondGraphEncoderV2])
-def test_bond_graph_encoder_modern_options(norm_type: str, encoder_cls) -> None:
-    """BondGraphEncoder and V2 always use Pre-Norm residuals and support layer/graph/batch norm."""
+@pytest.mark.parametrize("update_edges", [False, True])
+def test_bond_graph_encoder_modern_options(norm_type: str, update_edges: bool) -> None:
+    """BondGraphEncoder supports Pre-Norm residuals, layer/graph/batch norm, and update_edges."""
     tmpl, lbl_idx = _make_symmetric_ring_template(6)
     batch = _make_bge_batch(tmpl, lbl_idx, batch_size=3)
 
-    enc = encoder_cls(
+    enc = BondGraphEncoder(
         node_feat=2,
         edge_feat=3,
         latent_dim=8,
@@ -328,6 +327,7 @@ def test_bond_graph_encoder_modern_options(norm_type: str, encoder_cls) -> None:
         set2set_steps=2,
         norm_type=norm_type,
         activation="silu",
+        update_edges=update_edges,
     )
     z = enc(batch)
     assert z.shape == (3, 8)
@@ -335,6 +335,13 @@ def test_bond_graph_encoder_modern_options(norm_type: str, encoder_cls) -> None:
     z.pow(2).mean().backward()
     assert enc.input_proj.weight.grad is not None
     assert torch.isfinite(enc.input_proj.weight.grad).all()
+    if update_edges:
+        assert enc.edge_norms is not None
+        edge_grad = enc.layers[0].edge_model.edge_mlp[0].weight.grad
+        assert edge_grad is not None
+        assert torch.isfinite(edge_grad).all()
+    else:
+        assert enc.edge_norms is None
 
 
 def test_decoder_dynamic_gnn_grads_and_atom_id_breaks_symmetry() -> None:

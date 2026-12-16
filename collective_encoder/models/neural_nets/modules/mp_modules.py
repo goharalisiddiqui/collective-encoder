@@ -348,11 +348,17 @@ class AttentionMP(MessagePassing):
 class EdgeModel(nn.Module):
     """Edge feature update module for PyTorch Geometric ``MetaLayer`` blocks.
 
-    Updates edge representations using a two-layer MLP with ``Tanh``
-    activation applied to the concatenation of source node features,
-    destination node features, and current edge attributes.
+    Updates edge representations using a two-layer MLP applied to the
+    concatenation of source node features, destination node features, and
+    current edge attributes.
     """
-    def __init__(self, node_in_dim, edge_in_dim, dtype=TENSOR_PRECISION):
+    def __init__(
+        self,
+        node_in_dim: int,
+        edge_in_dim: int,
+        activation: Optional[nn.Module] = None,
+        dtype: torch.dtype = TENSOR_PRECISION,
+    ):
         """Initialize the edge update MLP.
 
         Parameters
@@ -361,14 +367,17 @@ class EdgeModel(nn.Module):
             Feature dimension of the source and destination nodes.
         edge_in_dim : int
             Input and output feature dimension of the edges.
+        activation : torch.nn.Module, optional
+            Activation module inserted between linear layers. Defaults to
+            :class:`torch.nn.Tanh` when ``None``.
         dtype : torch.dtype, default=TENSOR_PRECISION
             Data type for linear layer parameters.
         """
         super(EdgeModel, self).__init__()
-        # Define MLP for edge feature updates
+        act = activation if activation is not None else nn.Tanh()
         self.edge_mlp = nn.Sequential(
             nn.Linear(2 * node_in_dim + edge_in_dim, edge_in_dim, dtype=dtype),
-            nn.Tanh(),
+            act,
             nn.Linear(edge_in_dim, edge_in_dim, dtype=dtype),
         )
 

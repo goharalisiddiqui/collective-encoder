@@ -70,6 +70,17 @@ class ExternalDatasetReaderBase(TrajectoryReaderBase, ABC):
         """
         raise NotImplementedError("Subclasses must implement _get_download_url")
 
+    def _get_download_urls(self) -> List[str]:
+        """
+        Return the download URL(s) corresponding to :meth:`_get_target_filepaths`.
+
+        Defaults to repeating :meth:`_get_download_url` for every target file.
+        Subclasses with per-molecule direct downloads can override this method.
+        """
+        filepaths = self._get_target_filepaths()
+        url = self._get_download_url()
+        return [url] * len(filepaths)
+
     def _get_target_filepath(self) -> str:
         """
         Return the local path to the target .npz data file.
@@ -108,6 +119,9 @@ class ExternalDatasetReaderBase(TrajectoryReaderBase, ABC):
         Download a file over HTTP using a custom User-Agent and streaming chunks.
         """
         self.log_msg(f"Downloading {os.path.basename(destination)} from {url}...")
+        dest_dir = os.path.dirname(os.path.abspath(destination))
+        if dest_dir:
+            os.makedirs(dest_dir, exist_ok=True)
         tmp_destination = destination + ".tmp"
         try:
             req = urllib.request.Request(
@@ -165,9 +179,10 @@ class ExternalDatasetReaderBase(TrajectoryReaderBase, ABC):
                     self._download_file(url, archive_path)
                 self._extract_archive(archive_path, self.data_dir)
             else:
-                for fp in filepaths:
+                urls = self._get_download_urls()
+                for fp, fp_url in zip(filepaths, urls):
                     if not os.path.exists(fp):
-                        self._download_file(url, fp)
+                        self._download_file(fp_url, fp)
 
             filepaths = self._get_target_filepaths()
             for fp in filepaths:

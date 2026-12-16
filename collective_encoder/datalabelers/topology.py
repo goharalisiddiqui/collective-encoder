@@ -8,6 +8,7 @@ from collective_encoder.datasets.utils.bondgraph import (
     angle_and_torsion_edges,
     assemble_bonds,
 )
+
 from .base import BaseLabeler
 from .mda import MDALabeler
 
@@ -117,9 +118,8 @@ class TopologyLabeler(MDALabeler):
             angle_mask = ea_np[:, 0] == 1.0
             torsion_mask = ea_np[:, 1] == 1.0
             angles_arr = ea_np[angle_mask, 2].astype(np.float64)
-            torsion_vals = ea_np[torsion_mask, 2].astype(np.float64)
-            cos_torsions_arr = np.cos(torsion_vals).astype(np.float64)
-            sin_torsions_arr = np.sin(torsion_vals).astype(np.float64)
+            cos_torsions_arr = ea_np[torsion_mask, 3].astype(np.float64)
+            sin_torsions_arr = ea_np[torsion_mask, 4].astype(np.float64)
         else:
             angles_arr = np.empty((0,), dtype=np.float64)
             cos_torsions_arr = np.empty((0,), dtype=np.float64)

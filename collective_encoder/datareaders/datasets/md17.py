@@ -1,42 +1,60 @@
 import os
-from typing import Any, Dict, List, Optional
+from typing import List, Optional
+
 from collective_encoder.datareaders.external_dataset import ExternalDatasetReaderBase
+
 
 class MD17Reader(ExternalDatasetReaderBase):
     """
-    Data reader for the revised MD17 (rMD17) dataset.
+    Data reader for the revised MD17 (rMD17) and original MD17 datasets.
 
-    Downloads and reads molecular trajectories from the revised MD17 database
-    hosted on Materials Cloud (record pfffs-fff86). Supported molecules include
-    aspirin, azobenzene, benzene, ethanol, malonaldehyde, naphthalene,
-    paracetamol, salicylic_acid (or salicylic), toluene, and uracil.
+    When ``revised=True`` (default), downloads and reads trajectories from the
+    revised MD17 archive hosted on Materials Cloud (record ``pfffs-fff86``;
+    recalculated energies/forces, shuffled 100k subsampled frames).
+
+    When ``revised=False``, downloads and reads the original chronological,
+    contiguous MD17 ``.npz`` trajectories hosted on ``quantum-machine.org``
+    (uniform 0.5 fs time step), suitable for time-series forecasting tasks.
+
+    Supported molecules include aspirin, azobenzene, benzene, ethanol,
+    malonaldehyde, naphthalene, paracetamol, salicylic_acid (or salicylic),
+    toluene, and uracil.
 
     Data arrays available in ``self.raw_data``:
-    - ``coords``: Conformation coordinates of shape ``(n_frames, n_atoms, 3)``.
-    - ``nuclear_charges``: Atomic numbers of shape ``(n_atoms,)``.
-    - ``energies``: Recalculated total energies in kcal/mol of shape ``(n_frames,)``.
-    - ``forces``: Recalculated Cartesian forces in kcal/mol/Å of shape ``(n_frames, n_atoms, 3)``.
-    - ``old_indices``: Original conformation indices.
-    - ``old_energies``: Original MD17 energies.
-    - ``old_forces``: Original MD17 forces.
+    - Revised MD17 (``revised=True``): ``coords``, ``nuclear_charges``,
+      ``energies``, ``forces``, ``old_indices``, ``old_energies``,
+      ``old_forces``.
+    - Original MD17 (``revised=False``): ``R`` (coordinates in Å), ``z``
+      (atomic numbers), ``E`` (energies in kcal/mol), ``F`` (forces in
+      kcal/mol/Å).
 
     Parameters
     ----------
     args : dict, optional
         Dictionary of configuration options. Valid keys include:
-        - ``molecule_name`` (str or list of str): The name (or list of names) of the MD17 molecule(s).
-        - ``data_dir`` (str, optional): The directory where data should be downloaded/cached.
+        - ``molecule_name`` (str or list of str): The name (or list of names)
+          of the MD17 molecule(s).
+        - ``revised`` (bool, default ``True``): If ``True``, load revised MD17
+          (rMD17). If ``False``, load original chronological MD17 trajectories.
+        - ``data_dir`` (str, optional): The directory where data should be
+          downloaded/cached.
         - ``parallel`` (bool, optional): Whether to use multiprocessing.
     kwargs : dict
-        Additional arguments forwarded to `ExternalDatasetReaderBase`.
+        Additional arguments forwarded to :class:`ExternalDatasetReaderBase`.
     """
     _IDENTIFIER = "MD17"
-    
+
     _REQUIRED_ARGS = ExternalDatasetReaderBase._REQUIRED_ARGS + [
         'molecule_name'
     ]
 
+    _OPTIONAL_ARGS = ExternalDatasetReaderBase._OPTIONAL_ARGS.copy()
+    _OPTIONAL_ARGS.update({
+        "revised": True,
+    })
+
     _ARCHIVE_URL = "https://archive.materialscloud.org/records/pfffs-fff86/files/rmd17.tar.bz2"
+    _ORIGINAL_BASE_URL = "http://www.quantum-machine.org/gdml/data/npz"
 
     _MOLECULES = {
         "aspirin": "aspirin",
@@ -52,9 +70,22 @@ class MD17Reader(ExternalDatasetReaderBase):
         "uracil": "uracil",
     }
 
+    _ORIGINAL_FILENAMES = {
+        "aspirin": "md17_aspirin.npz",
+        "azobenzene": "azobenzene_dft.npz",
+        "benzene": "md17_benzene2017.npz",
+        "ethanol": "md17_ethanol.npz",
+        "malonaldehyde": "md17_malonaldehyde.npz",
+        "naphthalene": "md17_naphthalene.npz",
+        "paracetamol": "paracetamol_dft.npz",
+        "salicylic": "md17_salicylic.npz",
+        "toluene": "md17_toluene.npz",
+        "uracil": "md17_uracil.npz",
+    }
+
     def _validate_molecule(self):
         """
-        Check if the requested molecule(s) exist in the revised MD17 dataset.
+        Check if the requested molecule(s) exist in the MD17 dataset.
         Supports either a single molecule name string or a list of molecule names.
         """
         if isinstance(self.molecule_name, str):
@@ -89,28 +120,74 @@ class MD17Reader(ExternalDatasetReaderBase):
         )
         self._molecule_file_key = file_keys[0]
 
-    def _get_download_url(self) -> str:
+    def _get_download_url(self, molecule_key: Optional[str] = None) -> str:
         """
-        Return the download URL for the revised MD17 archive.
+        Return the download URL for the configured MD17 dataset.
+
+        Parameters
+        ----------
+        molecule_key : str, optional
+            Canonical molecule key used when ``revised=False`` to select the
+            per-molecule original MD17 ``.npz`` URL. Defaults to the first
+            configured molecule.
+
+        Returns
+        -------
+        str
+            Download URL for the revised archive or original ``.npz`` file.
         """
-        return self._ARCHIVE_URL
+        if self.revised:
+            return self._ARCHIVE_URL
+        key = molecule_key if molecule_key is not None else self._molecule_file_key
+        filename = self._ORIGINAL_FILENAMES[key]
+        return f"{self._ORIGINAL_BASE_URL}/{filename}"
+
+    def _get_download_urls(self) -> List[str]:
+        """
+        Return per-molecule download URLs for all configured molecules.
+        """
+        if self.revised:
+            return [self._ARCHIVE_URL] * len(self._molecule_file_keys)
+        return [self._get_download_url(k) for k in self._molecule_file_keys]
 
     def _get_target_filepath(self, molecule_key: Optional[str] = None) -> str:
         """
-        Locate the .npz file for the configured molecule.
-        Checks candidate locations within data_dir.
+        Locate the ``.npz`` file for the configured molecule.
+
+        Checks candidate locations within ``data_dir`` corresponding to either
+        revised MD17 (``revised=True``) or original MD17 (``revised=False``).
+
+        Parameters
+        ----------
+        molecule_key : str, optional
+            Canonical molecule key. Defaults to the first configured molecule.
+
+        Returns
+        -------
+        str
+            Resolved or default target path to the molecule's ``.npz`` file.
         """
         key = molecule_key if molecule_key is not None else self._molecule_file_key
-        filename = f"rmd17_{key}.npz"
-        candidates = [
-            os.path.join(self.data_dir, "rmd17", "npz_data", filename),
-            os.path.join(self.data_dir, "npz_data", filename),
-            os.path.join(self.data_dir, filename),
-        ]
+        if self.revised:
+            filename = f"rmd17_{key}.npz"
+            candidates = [
+                os.path.join(self.data_dir, "rmd17", "npz_data", filename),
+                os.path.join(self.data_dir, "npz_data", filename),
+                os.path.join(self.data_dir, filename),
+            ]
+            default_path = os.path.join(self.data_dir, "rmd17", "npz_data", filename)
+        else:
+            filename = self._ORIGINAL_FILENAMES[key]
+            candidates = [
+                os.path.join(self.data_dir, "md17", filename),
+                os.path.join(self.data_dir, filename),
+            ]
+            default_path = os.path.join(self.data_dir, "md17", filename)
+
         for path in candidates:
             if os.path.exists(path):
                 return path
-        return os.path.join(self.data_dir, "rmd17", "npz_data", filename)
+        return default_path
 
     def _get_target_filepaths(self) -> List[str]:
         """

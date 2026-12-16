@@ -91,9 +91,10 @@ class BondGraphDataset(BaseGraphDataset, Dataset):
     Node (bond) feature vector (length 3):
         [Z_i, Z_j, bond_length]
 
-    Edge feature vector (length 3):
-        [is_angle_edge, is_torsion_edge, value]
-        value = bond angle (radians) for angle edges, dihedral angle (radians) for torsion edges.
+    Edge feature vector (length 5):
+        [is_angle_edge, is_torsion_edge, angle, cos_torsion, sin_torsion]
+        For angle edges: [1.0, 0.0, bond_angle_rad, 0.0, 0.0].
+        For torsion edges: [0.0, 1.0, 0.0, cos(dihedral_rad), sin(dihedral_rad)].
 
     Edges are bidirectional (both directions added with same attributes).
 

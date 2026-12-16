@@ -820,6 +820,6 @@ class CEModelBase(nn.Module, CEModule, ABC):
         model = cls(args=saved_args, **kwargs)
         state_dict = ckpt.get("state_dict", ckpt)
         # Strip potential lightning module prefix
-        state_dict = {k.replace("model.", ""): v for k, v in state_dict.items()}
+        state_dict = {k.removeprefix("model."): v for k, v in state_dict.items()}
         model.load_state_dict(state_dict, strict=False)
         return model
