@@ -1,9 +1,10 @@
-from typing import Any, Dict
+from typing import Any, Dict, List
 
 import torch
 from torch import nn
 
 from collective_encoder.models.neural_nets.base import CENetBase
+from .modules.automorphism_aligner import AutomorphismAligner
 from .modules.graph_encoder import BondGraphEncoder
 from .modules.graph_decoder import BondGraphDecoder
 
@@ -50,6 +51,15 @@ class BondGraphEncoderDecoder(CENetBase):
     uncertainty_weighting_args : dict, optional
         Optional keyword arguments for uncertainty weighting (e.g.,
         ``{"log_var_clamp": (-6.0, 6.0)}``).
+    automorphism_loss : bool, optional
+        Enable automorphism-invariant target alignment
+        (:math:`\\min_{\\pi \\in \\mathrm{Aut}(G)}`) across bond, angle, and
+        torsion labels while keeping the encoder strictly permutation-invariant
+        (default ``False``).
+    automorphism_loss_args : dict, optional
+        Optional keyword arguments for automorphism alignment:
+        ``max_automorphisms`` (int, default ``64``), ``ignore_terminal_h``
+        (bool, default ``False``), and ``align_test`` (bool, default ``True``).
     loss_latent_weight : float, optional
         Weight for the latent regularization loss.
     out_labels : list of str, optional
@@ -66,6 +76,8 @@ class BondGraphEncoderDecoder(CENetBase):
         'loss_weights': [1.0, 1.0, 1.0, 1.0],
         'uncertainty_weighting': False,
         'uncertainty_weighting_args': None,
+        'automorphism_loss': False,
+        'automorphism_loss_args': None,
         'out_labels': ['bond_dist', 'angle', 'dihedral_cos', 'dihedral_sin'],
         'loss_latent_weight': 0.0,
     })
@@ -147,7 +159,9 @@ class BondGraphEncoderDecoder(CENetBase):
             self.encdec_loss = encdec_loss
         if self.loss_latent_weight > 0.0:
             self.losses['latent'] = CELossLatent({}, **kwargs)
-        
+
+        self._init_automorphism_aligner()
+
         self.metrics = {
             'mae': CEMetricMAEDict({
                 'keys': self.out_labels,
@@ -174,6 +188,22 @@ class BondGraphEncoderDecoder(CENetBase):
                 f"  uncertainty_weighting_args: {self.uncertainty_weighting_args}"
             )
         self.log_msg(f"  loss_weights: {self.loss_weights}")
+        self.log_msg(f"  automorphism_loss: {self.automorphism_loss}")
+        if self.automorphism_loss and self.automorphism_aligner is not None:
+            if self.automorphism_aligner.species_num_automorphisms:
+                self.log_msg(
+                    f"  automorphism_counts_by_species: "
+                    f"{self.automorphism_aligner.species_num_automorphisms}"
+                )
+            else:
+                self.log_msg(
+                    f"  automorphism_count: "
+                    f"{self.automorphism_aligner.default_num_automorphisms}"
+                )
+            if self.automorphism_loss_args:
+                self.log_msg(
+                    f"  automorphism_loss_args: {self.automorphism_loss_args}"
+                )
         self.log_msg(f"  loss_latent_weight: {self.loss_latent_weight}")
         self.log_msg(f"  out_labels: {self.out_labels}")
         self.ce_log_dict("encoder_args", self.encoder_args, 2)
@@ -240,6 +270,83 @@ class BondGraphEncoderDecoder(CENetBase):
         }
         self.decoder_net = BondGraphDecoder(**decoder_kwargs,
                                             latent_dim=self.latent_dim)
+
+    def _init_automorphism_aligner(self) -> None:
+        """Initialize the optional :class:`AutomorphismAligner` for symmetry-aligned training."""
+        self.automorphism_aligner = None
+        self._automorphism_align_test = True
+        self._automorphism_elem_loss_fns = None
+
+        if not self.automorphism_loss:
+            return
+
+        if not self.decoder_args.get("use_atom_id_embedding", True):
+            self.log_warn(
+                "automorphism_loss=True with decoder use_atom_id_embedding=False: "
+                "a 1-WL-symmetric decoder produces identical outputs for automorphic "
+                "atoms and cannot break orbit-average collapse."
+            )
+
+        aut_args = dict(self.automorphism_loss_args or {})
+        self._automorphism_align_test = bool(aut_args.get("align_test", True))
+        self.automorphism_aligner = AutomorphismAligner(
+            template_data=self.decoder_args["template_data"],
+            label_indices=self.decoder_args["label_indices"],
+            out_labels=self.out_labels,
+            species_templates=self.decoder_args.get("species_templates"),
+            species_label_indices=self.decoder_args.get("species_label_indices"),
+            max_automorphisms=int(aut_args.get("max_automorphisms", 64)),
+            ignore_terminal_h=bool(aut_args.get("ignore_terminal_h", False)),
+        )
+        for warn_msg in self.automorphism_aligner.warnings:
+            self.log_warn(f"AutomorphismAligner: {warn_msg}")
+
+        self._automorphism_elem_loss_fns = {
+            key: nn.SmoothL1Loss(reduction="none", beta=0.05)
+            for key in self.out_labels
+        }
+
+    def _get_effective_alignment_weights(self) -> List[float]:
+        """Compute detached per-key weights matching the active ``encdec`` reconstruction loss.
+
+        Returns
+        -------
+        list of float
+            Scalar weighting factor per key in ``self.out_labels``.
+        """
+        encdec_loss = self.losses["encdec"]
+        if encdec_loss.uncertainty_weighting and encdec_loss.log_vars is not None:
+            lo, hi = encdec_loss.log_var_clamp
+            clamped = torch.clamp(
+                encdec_loss.log_vars.detach(), min=float(lo), max=float(hi)
+            )
+            prec = 0.5 * torch.exp(-clamped)
+            return [
+                float(prec[i].item()) * float(w)
+                for i, w in enumerate(encdec_loss.weights)
+            ]
+        return [float(w) for w in encdec_loss.weights]
+
+    def _align_targets(self, output, labels, meta, stage: str = "train"):
+        if not self.automorphism_loss or self.automorphism_aligner is None:
+            return labels
+        if stage == "test" and not self._automorphism_align_test:
+            return labels
+        if output is None or not isinstance(labels, dict):
+            return labels
+
+        species_id = meta.get("species_id") if isinstance(meta, dict) else None
+        if species_id is None:
+            species_id = labels.get("species_id")
+
+        aligned_labels, _ = self.automorphism_aligner.align_targets(
+            output=output,
+            labels=labels,
+            species_id=species_id,
+            per_key_elem_loss_fns=self._automorphism_elem_loss_fns,
+            key_weights=self._get_effective_alignment_weights(),
+        )
+        return aligned_labels
 
     # ------------------------------------------------------------------
     # Graph-specific normalization (cannot be shared: operates on PyG Data)

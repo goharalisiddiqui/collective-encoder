@@ -518,6 +518,7 @@ class CENetBase(CEModelBase, pl.LightningModule, ABC):
         """
         data, labels = self._batch_split(batch)
         output, latent, meta = self(data)
+        labels = self._align_targets(output, labels, meta, stage=stage)
         data = self.normalize(data)
         trainer = getattr(self, "_trainer", None)
         batch_size = (

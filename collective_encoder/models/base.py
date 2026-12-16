@@ -661,6 +661,65 @@ class CEModelBase(nn.Module, CEModule, ABC):
         data, labels = batch
         return data, labels
 
+    def _align_targets(
+        self,
+        output: Any,
+        labels: Any,
+        meta: Dict[str, Any],
+        stage: str = "train",
+    ) -> Any:
+        """
+        Optionally align or canonicalize ground-truth targets against model outputs
+        before computing metrics, test plots, and reconstruction losses.
+
+        Why this hook exists
+        --------------------
+        When an encoder is strictly invariant to a symmetry group :math:`G` (for
+        example, molecular graph automorphisms :math:`\\mathrm{Aut}(G)` on a
+        symmetric ring such as benzene) while targets are stored with fixed
+        indices, an index-aligned loss forces the decoder to predict the orbit
+        average over :math:`G`. Subclasses can override this hook to select the
+        symmetry-transformed target :math:`\\pi^* \\cdot y` that best matches
+        ``output`` for each sample (via hard ``argmin`` under ``torch.no_grad()``).
+        By the Envelope Theorem, differentiating the downstream loss with respect
+        to ``output`` against the selected :math:`\\pi^* \\cdot y` yields exact
+        gradients of :math:`\\min_{\\pi \\in G} \\mathcal{L}(\\hat{y}, \\pi \\cdot y)`
+        while keeping losses, MAE metrics, and test parity plots mutually
+        consistent.
+
+        How to override
+        ---------------
+        - Perform discrete symmetry matching (e.g., ``argmin`` over permutations)
+          under ``torch.no_grad()`` and return a new target object or dictionary
+          with the same schema and shapes as ``labels`` (never mutate ``output``
+          or detach its autograd graph).
+        - Preserve auxiliary keys and padding (e.g., ``species_id``, ``NaN``
+          masks) untouched.
+        - Inspect ``stage`` (``"train"``, ``"val"``, ``"test"``) if evaluation
+          should optionally skip alignment.
+
+        The default implementation is an identity no-op that returns ``labels``
+        unchanged for full backward compatibility.
+
+        Parameters
+        ----------
+        output : Any
+            Model predictions returned by :meth:`forward`.
+        labels : Any
+            Ground-truth targets extracted from the current batch.
+        meta : dict of str to Any
+            Metadata dictionary returned by :meth:`forward` (e.g., containing
+            ``species_id``).
+        stage : str, default="train"
+            Execution stage name (``"train"``, ``"val"``, or ``"test"``).
+
+        Returns
+        -------
+        Any
+            Aligned target labels with the same schema as ``labels``.
+        """
+        return labels
+
     # ------------------------------------------------------------------
     # Universal Testing Loop for Non-Lightning / Analytical Evaluation
     # ------------------------------------------------------------------
@@ -696,6 +755,7 @@ class CEModelBase(nn.Module, CEModule, ABC):
                 if isinstance(labels, torch.Tensor):
                     labels = labels.to(device)
                 output, latent, meta = self(data)
+                labels = self._align_targets(output, labels, meta, stage="test")
                 norm_data = self.normalize(data)
                 if len(self.test_plotters) > 0:
                     self._plot_test_batch(norm_data, latent, output, labels, meta, datamodule=datamodule)
