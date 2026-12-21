@@ -27,7 +27,7 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
         Expected keys include:
 
         - ``train_size`` (int): Number of training samples (required).
-        - ``batch_size`` (int): Batch size for training (required).
+        - ``batch_size`` (int, optional): Batch size for training (default ``1``; emits a warning when omitted).
         - ``validation_size`` (int, optional): Number of validation samples (default ``0``).
         - ``val_batch_size`` (int, optional): Batch size for validation (default ``0``).
         - ``test_size`` (int, optional): Number of test samples (default ``0``).
@@ -47,8 +47,9 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
     _IDENTIFIER: str = None
     _COMPATIBLE_DATAREADERS: List[str] = []
     _COMPATIBLE_DATASETS: List[str] = []
-    _REQUIRED_ARGS = ['train_size', 'batch_size']
+    _REQUIRED_ARGS = ['train_size']
     _OPTIONAL_ARGS = {
+        'batch_size': 1,
         'validation_size': 0,
         'val_batch_size': 0,
         'test_size': 0,
@@ -85,6 +86,12 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
         """
         pl.LightningDataModule.__init__(self)
         CEModule.__init__(self, args, **kwargs)
+
+        if args is None or "batch_size" not in args:
+            self.log_warn(
+                f"'batch_size' not specified for {self.__class__.__name__}; "
+                f"defaulting to batch_size={self.batch_size}."
+            )
 
         # Input validation
         gsv.check_int(
@@ -226,7 +233,7 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
         if self.predict_batch_size == 0:
             self.predict_batch_size = self.predict_size
 
-        if self.batch_size > self.train_size:
+        if self.train_size > 0 and self.batch_size > self.train_size:
             self.raise_error("Batch size must be less than or equal to the training size")
         if self.validation_size > 0 and self.val_batch_size > self.validation_size:
             self.raise_error("Validation batch size must be less than or equal to the validation size")

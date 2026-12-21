@@ -326,3 +326,47 @@ def test_multispecies_bge_forward_loss_metrics_and_decode(
 
     dec_default = model.get_decoded(latent)
     assert dec_default["bond_dist"].shape == (4, model.decoder_net.max_bonds)
+
+
+@pytest.mark.unit
+def test_default_batch_size_warning_and_zero_train_size_guard(caplog):
+    """Omitting batch_size defaults to 1 with a WARNING, and batch_size > train_size is only checked when train_size > 0."""
+    import logging
+    from collective_encoder.datamodules.base import BaseDataModule
+
+    class _DummyDataModule(BaseDataModule):
+        _IDENTIFIER = "DUMMY_DM"
+
+        def _calculate_indices(self) -> None:
+            pass
+
+        def _create_datasets(self) -> None:
+            pass
+
+        def check_module_compatibility(self) -> None:
+            pass
+
+    # 1. Prediction-only datamodule omitting batch_size: defaults to 1, logs WARNING, passes _check_batch_sizes
+    with caplog.at_level(logging.WARNING):
+        dm_pred = _DummyDataModule(
+            args={"train_size": 0, "predict_size": 10, "predict_batch_size": 4}
+        )
+    assert dm_pred.batch_size == 1
+    assert any(
+        "batch_size" in rec.message and "defaulting to batch_size=1" in rec.message
+        for rec in caplog.records
+    )
+    dm_pred._check_batch_sizes()
+
+    # 2. Explicit batch_size does not emit default-batch_size warning
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        dm_explicit = _DummyDataModule(args={"train_size": 8, "batch_size": 4})
+    assert dm_explicit.batch_size == 4
+    assert not any("defaulting to batch_size" in rec.message for rec in caplog.records)
+    dm_explicit._check_batch_sizes()
+
+    # 3. When train_size > 0, batch_size > train_size still raises ValueError
+    dm_bad = _DummyDataModule(args={"train_size": 4, "batch_size": 8})
+    with pytest.raises(ValueError, match="Batch size must be less than or equal to the training size"):
+        dm_bad._check_batch_sizes()
