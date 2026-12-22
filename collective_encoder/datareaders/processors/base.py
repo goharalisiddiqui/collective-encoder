@@ -1,10 +1,12 @@
 from abc import ABC
 from typing import Any, Dict, List, Tuple, Type, Union
+
 import numpy as np
 import torch
 
 from collective_encoder.common.module import CEModule
 from collective_encoder.datasets.base import BaseDataset
+
 
 class BaseDataProcessor(CEModule, ABC):
     """
@@ -18,7 +20,7 @@ class BaseDataProcessor(CEModule, ABC):
     _IDENTIFIER = ""
     _REQUIRED_ARGS = []
     _OPTIONAL_ARGS = {}
-    
+
     def get_dataset_wrapper(
         self,
         dataset_cls: Type[BaseDataset],
@@ -49,8 +51,8 @@ class BaseDataProcessor(CEModule, ABC):
         """
         return seq
 
-    def postprocess_seq(self, 
-        targets: Union[List[Any], np.ndarray, torch.Tensor], 
+    def postprocess_seq(self,
+        targets: Union[List[Any], np.ndarray, torch.Tensor],
         labels: Union[List[Any], np.ndarray, torch.Tensor]
         ) -> Tuple[Union[List[Any], np.ndarray, torch.Tensor], Union[List[Any], np.ndarray, torch.Tensor]]:
         """

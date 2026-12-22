@@ -4,9 +4,10 @@ from typing import Optional, Tuple
 import torch
 import torch.nn as nn
 
+from collective_encoder import TENSOR_PRECISION
+
 _log = logging.getLogger(__name__)
 
-from collective_encoder import TENSOR_PRECISION
 
 class FastICAModule(nn.Module):
     r"""PyTorch module implementing the FastICA algorithm.
@@ -191,7 +192,7 @@ class FastICAModule(nn.Module):
             K = V[:, : self.latent_dim] / scale.unsqueeze(0)
             X_white = torch.matmul(X_c, K)
         else:
-            K = torch.eye(self.input_dim, self.latent_dim, device=X_float.device)
+            K = torch.eye(self.input_dim, self.latent_dim, device=X_float.device, dtype=self.dtype)
             X_white = X_c[:, : self.latent_dim]
 
         # 3. Parallel FastICA Fixed-Point Iteration on whitened space

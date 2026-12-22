@@ -1,19 +1,19 @@
 from abc import ABC, abstractmethod
-from typing import Any, List, Union, Dict, Tuple
+from typing import Any, Dict, List, Tuple, Union
 
 import numpy as np
 import torch
+from torch.utils.data import DataLoader
 
-from collective_encoder import TENSOR_PRECISION
 from collective_encoder.common.module import CEModule
 from collective_encoder.datareaders.base import BaseDataReader
-from torch.utils.data import DataLoader
+
 
 class BaseDataset(CEModule, ABC):
     """
     Abstract base dataset class for various dataset types.
 
-    This class dictates the interface for creating datasets 
+    This class dictates the interface for creating datasets
     that act as feature extractors for neural networks.
 
     Parameters
@@ -24,10 +24,10 @@ class BaseDataset(CEModule, ABC):
         Additional keyword arguments forwarded to the parent `CEModule`.
     """
     _IDENTIFIER = "BaseDataset"
-    
+
     @classmethod
-    def _prepare_dataset(cls, 
-                         dataset_args: Dict[str, Union[float, int, str]], 
+    def _prepare_dataset(cls,
+                         dataset_args: Dict[str, Union[float, int, str]],
                          datareader: BaseDataReader) \
         -> Tuple[type, Dict[str, Union[float, int, str]], type]:
         """
@@ -48,7 +48,7 @@ class BaseDataset(CEModule, ABC):
             the dataset class, prepared dataset arguments, and DataLoader class.
         """
         return cls, dataset_args, DataLoader
-        
+
 
     def __init__(self,
                  args: Dict[str, Union[float, int, str]] = None,
@@ -65,7 +65,7 @@ class BaseDataset(CEModule, ABC):
             Additional keyword arguments forwarded to :class:`CEModule`.
         """
         super().__init__(args, **kwargs)
-        self.dtype = TENSOR_PRECISION
+        self.dtype = torch.get_default_dtype()
 
     def _normalize_labels_to_list(
         self,
@@ -126,7 +126,7 @@ class BaseDataset(CEModule, ABC):
             else torch.as_tensor(d, dtype=self.dtype)
             for d in labels
         ]
-    
+
     @abstractmethod
     def __len__(self):
         """
@@ -143,7 +143,7 @@ class BaseDataset(CEModule, ABC):
             If not implemented by a subclass.
         """
         raise NotImplementedError("Subclasses must implement __len__ method")
-    
+
     @abstractmethod
     def __getitem__(self, index: int) -> Any:
         """
@@ -165,7 +165,7 @@ class BaseDataset(CEModule, ABC):
             If not implemented by a subclass.
         """
         raise NotImplementedError("Subclasses must implement __getitem__ method")
-    
+
     @abstractmethod
     def get_norm_data(self) -> np.ndarray:
         """
@@ -182,7 +182,7 @@ class BaseDataset(CEModule, ABC):
             If not implemented by a subclass.
         """
         raise NotImplementedError("Subclasses must implement get_norm_data method")
-    
+
     @abstractmethod
     def get_datapoint_shape(self) -> tuple:
         """
@@ -199,7 +199,7 @@ class BaseDataset(CEModule, ABC):
             If not implemented by a subclass.
         """
         raise NotImplementedError("Subclasses must implement get_datapoint_shape method")
-    
+
     @abstractmethod
     def get_data(self):
         """
@@ -220,7 +220,7 @@ class BaseDataset(CEModule, ABC):
     def get_labels(self) -> Any:
         """
         Return the labels for the dataset.
-        
+
         Returns
         -------
         Any

@@ -45,7 +45,7 @@ class KLDAutoScheduler(KLDSchedulerBase):
         "increase_factor": 0.1,
         "monitor_metric": "val_rec_loss",
     }
-    
+
     def __init__(
         self,
         args,
@@ -54,7 +54,7 @@ class KLDAutoScheduler(KLDSchedulerBase):
         super().__init__(args=args, **kwargs)
         self.value = self.kld_initial
         self.prev_metric = float('inf')
-        
+
         if self.kld_initial < 0 or self.kld_max <= 0:
             self.raise_error("kld_initial must be >= 0 and kld_max must be > 0")
         if self.increase_factor <= 0:
@@ -64,8 +64,11 @@ class KLDAutoScheduler(KLDSchedulerBase):
         return self.value
 
     def on_validation_epoch_end(self, plmodule: pl.LightningModule):
+        if getattr(plmodule.trainer, "sanity_checking", False):
+            return
+
         monitor_metric = self.monitor_metric
-    
+
         metric_value = plmodule.trainer.callback_metrics.get(monitor_metric)
         if metric_value is None:
             self.raise_error(f"Monitor metric '{monitor_metric}' not found in callback metrics. "
@@ -73,7 +76,11 @@ class KLDAutoScheduler(KLDSchedulerBase):
         if metric_value < self.prev_metric:
             self.prev_metric = metric_value
         else:
-            self.value = min(self.kld_max, self.value * (1.0 + self.increase_factor))
+            if self.value == 0.0:
+                new_val = self.kld_max * self.increase_factor
+            else:
+                new_val = self.value * (1.0 + self.increase_factor)
+            self.value = min(self.kld_max, new_val)
             if self.value != self.kld_max:
                 self.log_info(f"Validation metric '{monitor_metric}' did not improve "
                             f"(current: {metric_value:.4f}, best: {self.prev_metric:.4f}). "

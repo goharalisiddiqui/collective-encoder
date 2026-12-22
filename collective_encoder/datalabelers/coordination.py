@@ -1,6 +1,7 @@
-import numpy as np
+from typing import Dict, List, Optional, Union
+
 import MDAnalysis as mda
-from typing import Optional, Dict, List, Union
+import numpy as np
 
 from .base import BaseLabeler
 from .mda import MDALabeler
@@ -48,9 +49,10 @@ class CoordinationCountLabeler(MDALabeler):
                  ) -> None:
         super().__init__(args=args, **kwargs)
         if self.selection_centers is None:
-            self.raise_error(f"'selection_centers' must be provided in args")
+            self.raise_error("'selection_centers' must be provided in args")
         if self.selection_neighbors is None:
-            self.raise_error(f"'selection_neighbors' must be provided in args")
+            self.raise_error("'selection_neighbors' must be provided in args")
+        self.universe = universe
         self.centers = universe.select_atoms(self.selection_centers)
         self.neighbors = universe.select_atoms(self.selection_neighbors)
         self.box = universe.dimensions
@@ -90,19 +92,23 @@ class CoordinationCountLabeler(MDALabeler):
         """
         centers = self.centers
         neighbors = self.neighbors
+        box = (
+            self.universe.dimensions
+            if getattr(self, "universe", None) is not None
+            else self.box
+        )
 
-        counts = [0] * len(self.bins)
-        for center in centers:
-            dists = mda.lib.distances.distance_array(
-                center.position.reshape(1, 3),
-                neighbors.positions,
-                box=self.box
-            ).flatten()
-            count = (dists <= self.cutoff_distance).sum()
+        # Vectorized distance matrix of shape (n_centers, n_neighbors)
+        dist_mat = mda.lib.distances.distance_array(
+            centers.positions,
+            neighbors.positions,
+            box=box,
+        )
+        # Exclude self-interactions where a center atom also appears in neighbors
+        same_atom = centers.indices[:, None] == neighbors.indices[None, :]
+        within_cutoff = (dist_mat <= self.cutoff_distance) & (~same_atom)
+        per_center_counts = within_cutoff.sum(axis=1)
 
-            for i, b in enumerate(self.bins):
-                if count >= b:
-                    counts[i] += 1
-        
+        counts = [int((per_center_counts >= b).sum()) for b in self.bins]
         return {self.get_default_label_name(): np.array(counts, dtype=float)}
 

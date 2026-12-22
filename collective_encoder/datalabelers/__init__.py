@@ -7,7 +7,8 @@ These labels are useful for supervision or enforcing physics-informed loss
 calculations. Implementations inherit from `BaseLabeler`.
 """
 
-from collective_encoder.common.registry import define_kind, register, lazy_exports
+from collective_encoder.common.registry import define_kind, lazy_exports, register
+
 from .base import BaseLabeler
 
 define_kind("datalabelers", BaseLabeler)

@@ -46,6 +46,8 @@ class KLDLinearScheduler(KLDSchedulerBase):
         self.epoch = 1
 
     def on_validation_epoch_end(self, plmodule: pl.LightningModule):
+        if getattr(plmodule.trainer, "sanity_checking", False):
+            return
         self.epoch += 1
 
     def get_kld_max(self) -> float:

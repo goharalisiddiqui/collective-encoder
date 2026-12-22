@@ -18,7 +18,7 @@ test:
     - pip install -e ".[dev,sweeps]"
     - pip install --no-cache-dir --force-reinstall --no-deps "git+https://github.com/goharalisiddiqui/gslibs.git@main"
   script:
-    - ruff check collective_encoder/testing collective_encoder/common/protocols.py collective_encoder/models/analytical_base.py tests/contracts tests/integration tests/unit/test_algorithm_specifics.py tests/unit/test_csv_plot_logger.py tests/unit/test_hpo_and_runners.py
+    - ruff check collective_encoder tests
     - mypy --follow-imports=silent collective_encoder/common/protocols.py collective_encoder/testing collective_encoder/models/analytical_base.py
     - pytest -n auto --timeout=60 tests/ --cov=collective_encoder --cov-report=xml --cov-report=term
   coverage: '/TOTAL.*\s+(\d+%)$/'

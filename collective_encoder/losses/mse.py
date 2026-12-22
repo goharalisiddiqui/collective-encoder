@@ -1,7 +1,6 @@
 from typing import Any, Dict, Tuple
 
 import torch
-from torch.distributions.normal import Normal
 
 from .base import CELossBase
 
@@ -25,23 +24,23 @@ class CELossMSE(CELossBase):
     _OPTIONAL_ARGS = {
         'reduction': 'mean',
     }
-    
-    def __init__(self, 
-                args: Dict[str, Any] = None, 
+
+    def __init__(self,
+                args: Dict[str, Any] = None,
                 **kwargs) -> None:
         super().__init__(args, **kwargs)
         self.mse = torch.nn.MSELoss(reduction=self.reduction)
 
-    def forward(self, 
-                inp: torch.Tensor, 
-                latent: torch.Tensor, 
-                output: torch.Tensor, 
-                labels: torch.Tensor, 
+    def forward(self,
+                inp: torch.Tensor,
+                latent: torch.Tensor,
+                output: torch.Tensor,
+                labels: torch.Tensor,
                 meta: Dict[str, torch.Tensor],
                 ) -> Tuple[torch.Tensor, Dict[str, torch.Tensor]]:
         """
         Compute the MSE loss.
-        
+
         Parameters
         ----------
         inp : torch.Tensor
@@ -60,6 +59,8 @@ class CELossMSE(CELossBase):
         tuple
             (mse_loss, empty_dict).
         """
-        loss = self.mse(output, inp)
+        target = meta.get("inp_norm", inp) if isinstance(meta, dict) else inp
+        pred = meta.get("output_norm", output) if isinstance(meta, dict) else output
+        loss = self.mse(pred, target)
 
         return loss, {}

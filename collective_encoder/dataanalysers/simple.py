@@ -1,6 +1,7 @@
 import os
 from multiprocessing import Pool
 from typing import Any, Dict, List, Optional, Tuple
+
 import numpy as np
 from matplotlib import pyplot as plt
 from tqdm import tqdm
@@ -91,8 +92,8 @@ class SimpleDataAnalyser(BaseDataAnalyser):
         "plot_histograms": False,
         "parallel": True,
     }
-    
-    def after_2dscatter(self, 
+
+    def after_2dscatter(self,
                         plot : Dict[str, Any],
                         data: Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, Dict[str, np.ndarray]], # x, y, xerr, yerr, labels
                         fig: plt.Figure,
@@ -101,7 +102,7 @@ class SimpleDataAnalyser(BaseDataAnalyser):
         plot.update({
             "tag":  self.label,
         })
-        
+
     def parse_data(self, data) -> Tuple[Dict[str, np.ndarray], Dict[str, np.ndarray]]:
         """
         Parse the data and labels from the dataset.
@@ -116,9 +117,9 @@ class SimpleDataAnalyser(BaseDataAnalyser):
         Tuple[Dict[str, np.ndarray], Dict[str, np.ndarray]]
             Parsed datapoints and labels as dictionaries.
         """
-        
+
         return data.get_data()
-        
+
     def write_data(self, data, label="") -> None:
         """
         Execute the plotting logic after all batches have been collected.
@@ -147,7 +148,7 @@ class SimpleDataAnalyser(BaseDataAnalyser):
             raise ValueError(f"Duplicate names found in labels and data keys. "
                              f"All names must be unique. Found names: {all_names}")
         self.vals = {**labels, **datapoints}
-        
+
         self.plot_vals()
         self._plot_configured_histograms(self.vals)
 

@@ -1,13 +1,13 @@
 import random
-from typing import List, Dict, Any
+from typing import Any, Dict
 
 import numpy as np
 import torch
 
-from collective_encoder import TENSOR_PRECISION
-from collective_encoder.datamodules.base import BaseDataModule
 from collective_encoder.common.registry import get_module
+from collective_encoder.datamodules.base import BaseDataModule
 from collective_encoder.datasets.resolver import get_dataset_cls_dl
+
 
 class CoordinatesDataModule(BaseDataModule):
     """
@@ -67,12 +67,12 @@ class CoordinatesDataModule(BaseDataModule):
         "SOAP_PS",
         "SOAP_POWER_SPECTRUM",
     ]
-    
+
     _REQUIRED_ARGS = BaseDataModule._REQUIRED_ARGS + [
         "datareader_type",
         "dataset_type",
     ]
-    
+
     _OPTIONAL_ARGS = BaseDataModule._OPTIONAL_ARGS.copy()
     _OPTIONAL_ARGS.update({
         "labeler_type": None,
@@ -112,28 +112,28 @@ class CoordinatesDataModule(BaseDataModule):
             self.dataset_args = {}
         if self.labeler_args is None:
             self.labeler_args = {}
-        
+
         self._initialize_datareader()
 
         if self.max_datapoints is None:
-            self.max_datapoints = self.datareader.get_total_frames()
+            self.max_datapoints = self.datareader.get_total_datapoints()
 
         # Add test_full_dataset validation
         if self.test_size > 0 and self.test_full_dataset:
             self.raise_error("test_size and test_full_dataset are mutually exclusive")
-        
+
         if self.max_datapoints < (self.train_size + self.validation_size + self.predict_size +
                          (0 if self.test_full_dataset else self.test_size)):
-            raise ValueError(f"Not enough frames ({self.max_datapoints}) in trajectory " 
+            raise ValueError(f"Not enough frames ({self.max_datapoints}) in trajectory "
                 f"for the requested dataset sizes (train: {self.train_size}, "
                 f"val: {self.validation_size}, test: {self.test_size})")
-    
+
         if self.test_full_dataset:
             self.test_size = self.max_datapoints
 
         self._create_datasets()
         self._analyze_data()
-    
+
     def _initialize_datareader(self):
         """
         Instantiate the configured trajectory datareader and cache topology metadata.
@@ -156,9 +156,12 @@ class CoordinatesDataModule(BaseDataModule):
 
     def _calculate_indices(self):
         """Calculate train, validation, and test indices based on split configuration."""
-        if self.max_datapoints > self.datareader.get_total_frames():
-            raise ValueError(f"max_datapoints ({self.max_datapoints}) exceeds total frames in trajectory "
-                             f"({self.datareader.get_total_frames()})")
+        total_available = self.datareader.get_total_datapoints()
+        if self.max_datapoints > total_available:
+            raise ValueError(
+                f"max_datapoints ({self.max_datapoints}) exceeds total datapoints in trajectory "
+                f"({total_available})"
+            )
         if self.sequential:
             self.log_debug("Calculating sequential split indices...")
             self._calculate_sequential_indices()
@@ -183,7 +186,7 @@ class CoordinatesDataModule(BaseDataModule):
                                         start + self.train_size + self.validation_size)
         if len(self.val_indices) > 0:
             self.log_info(f"Validation indices: {self.val_indices[0]} - {self.val_indices[-1]}")
-        
+
         if self.test_full_dataset:
             self.test_indices = np.arange(self.max_datapoints)
         else:
@@ -191,34 +194,43 @@ class CoordinatesDataModule(BaseDataModule):
                                             start + self.train_size + self.validation_size + self.test_size)
         if len(self.test_indices) > 0:
             self.log_info(f"Test indices: {self.test_indices[0]} - {self.test_indices[-1]}")
-        
-        self.predict_indices = np.arange(start + self.train_size + self.validation_size + self.test_size,
-                                         start + required_size)
+
+        test_offset = 0 if self.test_full_dataset else self.test_size
+        self.predict_indices = np.arange(
+            start + self.train_size + self.validation_size + test_offset,
+            start + required_size,
+        )
         if len(self.predict_indices) > 0:
             self.log_info(f"Predict indices: {self.predict_indices[0]} - {self.predict_indices[-1]}")
 
     def _calculate_random_indices(self):
-        """Calculate indices for random data splitting."""
+        """Calculate indices for random data splitting in O(N) time."""
         all_indices = list(range(self.max_datapoints))
-        self.train_indices = random.sample(all_indices, self.train_size)
+        shuffled = all_indices.copy()
+        random.shuffle(shuffled)
+
+        offset = 0
+        self.train_indices = shuffled[offset : offset + self.train_size]
+        offset += self.train_size
         self.log_info(f"Selected {len(self.train_indices)} random train indices.")
         self.log_debug(f"Train indices: {self.train_indices[:10]}{'...' if len(self.train_indices) > 10 else ''}")
-        remainder_indices = [i for i in all_indices if i not in self.train_indices]
-        self.val_indices = random.sample(remainder_indices, self.validation_size)
+
+        self.val_indices = shuffled[offset : offset + self.validation_size]
+        offset += self.validation_size
         self.log_info(f"Selected {len(self.val_indices)} random validation indices.")
         self.log_debug(f"Validation indices: {self.val_indices[:10]}{'...' if len(self.val_indices) > 10 else ''}")
-        remainder_indices = [i for i in remainder_indices if i not in self.val_indices]
+
         if self.test_full_dataset:
             self.test_indices = all_indices
         else:
-            self.test_indices = random.sample(remainder_indices, self.test_size)
+            self.test_indices = shuffled[offset : offset + self.test_size]
+            offset += self.test_size
         self.log_info(f"Selected {len(self.test_indices)} random test indices.")
         self.log_debug(f"Test indices: {self.test_indices[:10]}{'...' if len(self.test_indices) > 10 else ''}")
-        remainder_indices = [i for i in remainder_indices if i not in self.test_indices]
-        self.predict_indices = random.sample(remainder_indices, self.predict_size)
+
+        self.predict_indices = shuffled[offset : offset + self.predict_size]
         self.log_info(f"Selected {len(self.predict_indices)} random predict indices.")
         self.log_debug(f"Predict indices: {self.predict_indices[:10]}{'...' if len(self.predict_indices) > 10 else ''}")
-        remainder_indices = [i for i in remainder_indices if i not in self.predict_indices]
 
         self.log_msg(f"Random split selected. Train indices size: {len(self.train_indices)}, "
                      f"Validation indices size: {len(self.val_indices)}, "
@@ -247,13 +259,13 @@ class CoordinatesDataModule(BaseDataModule):
             labeler_args=self.labeler_args,
         )
         self.log_info("Finished reading trajectory data and labels.")
-        
+
         # Create datasets
-        (dataset_class, 
-         dataset_args, 
+        (dataset_class,
+         dataset_args,
          self.dl_cls) = get_dataset_cls_dl(
-                            self.dataset_type, 
-                            self.dataset_args, 
+                            self.dataset_type,
+                            self.dataset_args,
                             self.datareader
                         )
 
@@ -261,7 +273,7 @@ class CoordinatesDataModule(BaseDataModule):
         for dp in dps:
             dataset_class = dp.get_dataset_wrapper(dataset_class, dataset_args)
             self.log_info(f"Applied processor {dp.__class__.__name__} to dataset class.")
-            
+
         if self.train_size > 0:
             self.log_info(f"Creating training dataset with {len(trajs[0])} frames...")
             self.train_data = dataset_class(
@@ -272,7 +284,7 @@ class CoordinatesDataModule(BaseDataModule):
                 )
         else:
             self.train_data = []
-        
+
         if self.validation_size > 0:
             self.log_info(f"Creating validation dataset with {len(trajs[1])} frames...")
             self.val_data = dataset_class(
@@ -369,22 +381,35 @@ class CoordinatesDataModule(BaseDataModule):
             with the first two frames of the loaded trajectory.
         """
         at_types = self.atomic_numbers
-        mol_traj = self.datareader.mol_traj
         from metatomic.torch import System
-        fake_systems = [
-            System(
-                types=torch.tensor(at_types, dtype=torch.long),
-                positions=torch.tensor(mol_traj[0].positions, dtype=TENSOR_PRECISION),
-                cell=torch.tensor(mol_traj[0].get_cell(), dtype=TENSOR_PRECISION),
-                pbc=torch.tensor([True, True, True]),
-            ),
-            System(
-                types=torch.tensor(at_types, dtype=torch.long),
-                positions=torch.tensor(mol_traj[1].positions, dtype=TENSOR_PRECISION),
-                cell=torch.tensor(mol_traj[1].get_cell(), dtype=TENSOR_PRECISION),
-                pbc=torch.tensor([True, True, True]),
+        n_frames = min(2, self.datareader.get_total_frames()) if self.datareader is not None else 0
+        if self.datareader is not None and n_frames > 0:
+            trajs, _ = self.datareader.read([list(range(n_frames))], labeler_type="DUMMY")
+            sample_frames = trajs[0]
+        else:
+            sample_frames = []
+        if not sample_frames:
+            n_atoms = len(at_types)
+            return [
+                System(
+                    types=torch.tensor(at_types, dtype=torch.int32),
+                    positions=torch.zeros((n_atoms, 3), dtype=torch.get_default_dtype()),
+                    cell=torch.zeros((3, 3), dtype=torch.get_default_dtype()),
+                    pbc=torch.tensor([False, False, False]),
+                )
+            ]
+        fake_systems = []
+        for frame in sample_frames:
+            cell_arr = np.asarray(frame.get_cell(), dtype=np.float64)
+            is_pbc = bool(np.any(cell_arr != 0))
+            fake_systems.append(
+                System(
+                    types=torch.tensor(at_types, dtype=torch.int32),
+                    positions=torch.tensor(frame.positions, dtype=torch.get_default_dtype()),
+                    cell=torch.tensor(cell_arr, dtype=torch.get_default_dtype()),
+                    pbc=torch.tensor([is_pbc, is_pbc, is_pbc]),
+                )
             )
-        ]
         return fake_systems
 
 

@@ -2,12 +2,10 @@ import os
 from abc import ABC
 from typing import Any, Dict, List, Tuple
 
-import numpy as npp
-import numpy as np
-from scipy.stats import spearmanr
-
 import matplotlib.pyplot as plt
+import numpy as np
 import torch
+from scipy.stats import spearmanr
 
 from collective_encoder.common.module import CEModule
 from collective_encoder.common.transforms import add_transformed
@@ -43,10 +41,10 @@ class BasePlotter(CEModule, ABC):
         'correlations': [],
     }
     _PLOTTER_TYPE = ""
-    
-    
-    def __init__(self, 
-                 args, 
+
+
+    def __init__(self,
+                 args,
                  **kwargs):
         """
         Initialize the plotter, create its output directory, and inspect the logger.
@@ -63,12 +61,12 @@ class BasePlotter(CEModule, ABC):
         """
         super().__init__(args, **kwargs)
         self.output_dir = self.safe_create_dir(
-          os.path.join(self.run_dir, 
+          os.path.join(self.run_dir,
                        f"{self._PLOTTER_TYPE}_{self._IDENTIFIER.lower()}")
         )
         self.outpath = self.output_dir
         self.run_dir = self.output_dir
-        
+
         logger_type = None
         if self.logger is not None:
             logger_type = type(self.logger).__name__
@@ -86,7 +84,7 @@ class BasePlotter(CEModule, ABC):
     ############################################################################
     # Utilities
     ############################################################################
-    
+
     def _convert_data(self, data, ensure_1d=True):
         """
         Convert array-like data or a PyTorch tensor to a NumPy array.
@@ -108,7 +106,7 @@ class BasePlotter(CEModule, ABC):
             Converted NumPy array.
         """
         if isinstance(data, np.ndarray):
-            return np.atleast_1d(data)
+            return np.atleast_1d(data) if ensure_1d else data
         if isinstance(data, torch.Tensor):
             data = data.detach().cpu().numpy()
         else:
@@ -117,7 +115,7 @@ class BasePlotter(CEModule, ABC):
             except (ValueError, TypeError):
                 self.log_error(f"Failed to convert data of type {type(data)} to numpy array.")
         return np.atleast_1d(data) if ensure_1d else data
-    
+
     def _convert_to_numpy(self, data):
         """
         Convert input data to a NumPy array without forcing at least 1-D shape.
@@ -132,15 +130,15 @@ class BasePlotter(CEModule, ABC):
         numpy.ndarray
             Converted NumPy array.
         """
-        return self._convert_data(data, ensure_1d=False) 
-        
+        return self._convert_data(data, ensure_1d=False)
+
     def cos_sin_to_angle(self, labels: Dict[str, np.ndarray]) -> Dict[str, np.ndarray]:
         """
-        Resolves pairs of cosine and sine labels into angle labels. 
+        Resolves pairs of cosine and sine labels into angle labels.
 
-        For each label name ending with '_cos', looks for a corresponding label 
-        name ending with '_sin' and combines them into a single label with the 
-        original name without the suffix, containing the angle computed from the 
+        For each label name ending with '_cos', looks for a corresponding label
+        name ending with '_sin' and combines them into a single label with the
+        original name without the suffix, containing the angle computed from the
         cosine and sine values.
 
         Parameters
@@ -156,33 +154,33 @@ class BasePlotter(CEModule, ABC):
         resolved_labels = {}
         for label_name, label_tensor in labels.items():
             if label_name.endswith('_cos'):
-                sin_name = label_name.replace('_cos', '_sin')
+                base_name = label_name[:-4]  # Remove '_cos' suffix
+                sin_name = f"{base_name}_sin"
                 if sin_name in labels:
                     cos_values = label_tensor
                     sin_values = labels[sin_name]
-                    if np.any([cos_values is None, sin_values is None]):
+                    if cos_values is None or sin_values is None:
                         self.log_warn(f"Cosine or sine label '{label_name}' or '{sin_name}' is None. Skipping angle resolution for this label.")
                         continue
                     angles = np.arctan2(sin_values, cos_values)
-                    base_name = label_name[:-4]  # Remove '_cos' suffix
                     resolved_labels[base_name] = angles
                 else:
                     self.log_warn(f"Cosine label '{label_name}' has no corresponding "
                                 f"sine label '{sin_name}'. Skipping angle resolution for this label.")
             elif label_name.endswith('_sin'):
-                cos_name = label_name.replace('_sin', '_cos')
+                cos_name = f"{label_name[:-4]}_cos"
                 if cos_name not in labels:
                     self.log_warn(f"Sine label '{label_name}' has no corresponding "
                                 f"cosine label '{cos_name}'. Skipping angle resolution for this label.")
             else:
                 resolved_labels[label_name] = label_tensor
         return resolved_labels
-        
+
 
     ############################################################################
     # Functions for Selection Parsing and Validation
     ############################################################################
-    
+
     def _check_selections_validity(self, selection, data, dataname):
         """
         Validates that the provided selection indexing applies safely to the data.
@@ -205,20 +203,23 @@ class BasePlotter(CEModule, ABC):
         """
         if selection is None:
             return
-        
-        if type(selection) is not dict:
-            self.log_error(f"{selection} must be a dictionary.")
 
-        sel_type = type(selection.values().__iter__().__next__())
+        if not isinstance(selection, dict):
+            self.raise_error(f"{selection} must be a dictionary.")
+
+        if len(selection) == 0:
+            return
+
+        sel_type = type(next(iter(selection.values())))
         if sel_type not in [int, str, list]:
-            self.log_error(f"Selection values must be either int or list.")
+            self.raise_error("Selection values must be int, str, or list.")
         for value in selection.values():
             if not isinstance(value, sel_type):
                 raise ValueError(f"All values in selection must be of the same type: {sel_type}.")
 
         if sel_type is int:
             if not isinstance(data, np.ndarray):
-                raise ValueError(f"Data must be a numpy array when selection values are integers.")
+                raise ValueError("Data must be a numpy array when selection values are integers.")
             if len(data.shape) < 2:
                 raise ValueError(f"Data must be at least 2D to select an index."
                                  f" Found shape: {data.shape} for data '{dataname}'.")
@@ -238,7 +239,7 @@ class BasePlotter(CEModule, ABC):
             else:  # sel_type is list
                 for value in selection.values():
                     if len(value) != 2 or not isinstance(value[0], str) or not isinstance(value[1], int):
-                        raise ValueError(f"List values must be of the form (str, int).")
+                        raise ValueError("List values must be of the form (str, int).")
                     key, idx = value[0], value[1]
                     if key not in data:
                         raise ValueError(f"Key '{key}' from selection not found in '{dataname}'.")
@@ -248,7 +249,7 @@ class BasePlotter(CEModule, ABC):
                     if idx >= data[key].shape[1]:
                         raise ValueError(f"Index {idx} for key '{key}' exceeds the available data length "
                                             f"(length {data[key].shape[1]}).")
-    
+
     def _parse_selection(self, selection, data, dataname):
         """
         Apply index-based selections to filter components of the accumulated data.
@@ -297,7 +298,7 @@ class BasePlotter(CEModule, ABC):
     ############################################################################
     # Helper Methods for Plotting and Saving Data
     ############################################################################
-    
+
     def _create_data_path(self):
         """
         Create a subdirectory for raw numpy arrays if it does not exist.
@@ -346,15 +347,18 @@ class BasePlotter(CEModule, ABC):
             Subdirectory inside the main output path.
         """
         if subpath is not None:
-            fn = os.path.join(self.outpath, subpath, f"{name}.png")
+            out_dir = os.path.join(self.outpath, subpath)
+            os.makedirs(out_dir, exist_ok=True)
+            fn = os.path.join(out_dir, f"{name}.png")
         else:
+            os.makedirs(self.outpath, exist_ok=True)
             fn = os.path.join(self.outpath, f"{name}.png")
         fig.savefig(fn, dpi=150)
-        if self.logger_type == "WandbLogger":
+        if self.logger_type == "WandbLogger" and _WANDB_AVAILABLE:
             self.logger.experiment.log({
                 f"[{type(self).__name__}] {name}": wandb.Image(fn)})
         self.log_info(f"Saved plot '{name}' to {fn}")
-    
+
     def _plot_2ddihedral(self, x: np.ndarray, y: np.ndarray) -> Tuple[plt.Figure, List[plt.Axes]]:
         """
         Generate a 2D scatter plot configured with dihedral axes (-pi to pi).
@@ -371,7 +375,7 @@ class BasePlotter(CEModule, ABC):
         tuple
             (Figure, List of Axes).
         """
-        fig, axes = self.plot_2dscatter(x, y, labels=None)
+        fig, axes = self._plot_2dscatter(x, y, clabels=None)
         axes[0].set_xlabel(r"$\phi$ (radians)")
         axes[0].set_ylabel(r"$\psi$ (radians)")
         axes[0].set_xlim([-np.pi, np.pi])
@@ -380,12 +384,12 @@ class BasePlotter(CEModule, ABC):
         axes[0].set_xticklabels([r"$-\pi$", r"$-\pi/2$", "0", r"$\pi/2$", r"$\pi$"])
         axes[0].set_yticks([-np.pi, -np.pi/2, 0, np.pi/2, np.pi])
         axes[0].set_yticklabels([r"$-\pi$", r"$-\pi/2$", "0", r"$\pi/2$", r"$\pi$"])
-        
+
         return fig, axes
-    
-    def _plot_matrix(self, 
-                    matrix: np.ndarray, 
-                    label: str, 
+
+    def _plot_matrix(self,
+                    matrix: np.ndarray,
+                    label: str,
                     tag = "Source_Target") -> Tuple[plt.Figure, plt.Axes]:
         """
         Generate a 2D heatmap image representing a matrix (e.g. transition or correlation).
@@ -420,7 +424,7 @@ class BasePlotter(CEModule, ABC):
     ############################################################################
     # 2D Scatter Plot
     ############################################################################
-    
+
     def _plot_line(self, x, labels = None):
         """
         Generate 1D/2D line plots for evaluating latent features.
@@ -461,13 +465,13 @@ class BasePlotter(CEModule, ABC):
                 if len(label.shape) != 1 or label.shape[0] != x.shape[0]:
                     self.raise_error(f"Label {label_name} must be a 1D array with the same length as x")
                 ax.scatter(x, label)
-                ax.set_xlabel(f"$LD$")
-                ax.set_ylabel(label)
+                ax.set_xlabel("$LD$")
+                ax.set_ylabel(str(label_name))
         plt.tight_layout()
         return fig, axes
-    
+
     plot_2dline = _plot_line # Alias for backward compatibility with older code that used `plot_2dline` instead of `_plot_line`.
-    
+
     ############################################################################
     # 2D Scatter Plot
     ############################################################################
@@ -511,15 +515,14 @@ class BasePlotter(CEModule, ABC):
             self.raise_error("x and y must have the same shape")
         if len(x.shape) != 1:
             self.raise_error("x and y must be 1D arrays")
-        if xerr is not None:
-            if yerr is None:
-                self.raise_error("If xerr is provided, yerr must also be provided")
-            if xerr.shape != x.shape or yerr.shape != y.shape:
-                self.raise_error(f"xerr and yerr must have the same shape as x and y "
-                                 f"xerr.shape: {xerr.shape}, "
-                                 f"yerr.shape: {yerr.shape}, "
-                                 f"x.shape: {x.shape}, "
-                                 f"y.shape: {y.shape}")
+        if xerr is not None and xerr.shape != x.shape:
+            self.raise_error(
+                f"xerr must have the same shape as x (xerr.shape={xerr.shape}, x.shape={x.shape})"
+            )
+        if yerr is not None and yerr.shape != y.shape:
+            self.raise_error(
+                f"yerr must have the same shape as y (yerr.shape={yerr.shape}, y.shape={y.shape})"
+            )
         if clabels is None or len(clabels) == 0:
             clabels = {"": None}
         ncols = len(clabels)
@@ -532,26 +535,26 @@ class BasePlotter(CEModule, ABC):
                     or (len(value.shape) != 1 \
                         or value.shape[0] != x.shape[0])):
                 self.raise_error(f"Label {name} must be a 1D array with the same length as x and y")
-            scatter = axes[ind].scatter(x, y, 
-                                        c=value, 
-                                        cmap='viridis' if value is not None else None, 
+            scatter = axes[ind].scatter(x, y,
+                                        c=value,
+                                        cmap='viridis' if value is not None else None,
                                         alpha=0.7)
-            if xerr is not None:
-                axes[ind].errorbar(x, y, 
-                                   xerr=xerr, yerr=yerr, 
-                                   fmt='o', c='gray', 
-                                   alpha=0.5, ecolor='lightgray', 
+            if xerr is not None or yerr is not None:
+                axes[ind].errorbar(x, y,
+                                   xerr=xerr, yerr=yerr,
+                                   fmt='o', c='gray',
+                                   alpha=0.5, ecolor='lightgray',
                                    elinewidth=1, capsize=2)
             axes[ind].set_xlabel(xlabel)
             axes[ind].set_ylabel(ylabel)
             if value is not None:
                 fig.colorbar(scatter, ax=axes[ind], label=name)
-                
+
         plt.tight_layout()
-        
+
         return fig, axes
-    
-    def after_2dscatter(self, 
+
+    def after_2dscatter(self,
                         plot : Dict[str, Any],
                         data: Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, Dict[str, np.ndarray]], # x, y, xerr, yerr, labels
                         fig: plt.Figure,
@@ -863,15 +866,33 @@ class BasePlotter(CEModule, ABC):
                     for ax, g_val in zip(axes, uniq_groups):
                         g_mask = group_arr == g_val
                         g_name = self._resolve_group_label(group_names, g_val)
-                        gx, gy, gx_err, gy_err, _ = self._prepare_scatter_1d(
+                        g_color_dict = (
+                            {k: v[g_mask] for k, v in color_data.items()}
+                            if isinstance(color_data, dict)
+                            else None
+                        )
+                        gx, gy, gx_err, gy_err, g_color_1d = self._prepare_scatter_1d(
                             x_data[g_mask],
                             y_data[g_mask],
                             x_error_data[g_mask] if x_error_data is not None else None,
                             y_error_data[g_mask] if y_error_data is not None else None,
-                            None,
+                            g_color_dict,
                         )
-                        ax.scatter(gx, gy, alpha=0.7)
-                        if gx_err is not None and gy_err is not None:
+                        c_name, c_vals = (
+                            next(iter(g_color_1d.items()))
+                            if g_color_1d
+                            else (None, None)
+                        )
+                        sc = ax.scatter(
+                            gx,
+                            gy,
+                            c=c_vals,
+                            cmap="viridis" if c_vals is not None else None,
+                            alpha=0.7,
+                        )
+                        if c_vals is not None:
+                            fig.colorbar(sc, ax=ax, label=c_name)
+                        if gx_err is not None or gy_err is not None:
                             ax.errorbar(
                                 gx, gy, xerr=gx_err, yerr=gy_err,
                                 fmt='o', c='gray', alpha=0.5,
@@ -894,13 +915,13 @@ class BasePlotter(CEModule, ABC):
             x_1d, y_1d, x_err_1d, y_err_1d, color_1d = self._prepare_scatter_1d(
                 x_data, y_data, x_error_data, y_error_data, color_data
             )
-            fig, axes = self._plot_2dscatter(x_1d, y_1d, 
+            fig, axes = self._plot_2dscatter(x_1d, y_1d,
                                          xerr=x_err_1d, yerr=y_err_1d,
                                          xlabel=xlabel,
                                          ylabel=ylabel,
                                          clabels=color_1d)
-            self.after_2dscatter(plot, 
-                (x_1d, y_1d, x_err_1d, y_err_1d, color_1d), 
+            self.after_2dscatter(plot,
+                (x_1d, y_1d, x_err_1d, y_err_1d, color_1d),
                 fig, axes)
             self._decorate_scatter_axes(axes, plot, x_1d, y_1d)
             out_name = base_fname
@@ -908,11 +929,11 @@ class BasePlotter(CEModule, ABC):
                 out_name = f"{out_name}_{tag}"
             self.log_image(fig, out_name)
             plt.close(fig)
-    
+
     ############################################################################
     # Correlations Plotting
     ############################################################################
-            
+
     def _plot_correlation(self, x: np.ndarray, y: np.ndarray,
                          x_labels: list = None, y_labels: list = None,
                          correlation_type: str = 'spearman') -> Tuple[plt.Figure, plt.Axes, np.ndarray]:
@@ -987,7 +1008,7 @@ class BasePlotter(CEModule, ABC):
         plt.tight_layout()
         return fig, ax, corr_matrix
 
-    def after_correlation_matrix(self, 
+    def after_correlation_matrix(self,
                                  corr : Dict[str, Any],
                                  corr_matrix: np.ndarray,
                                  fig: plt.Figure,
@@ -1008,7 +1029,7 @@ class BasePlotter(CEModule, ABC):
             Axes associated with the figure.
         """
         pass
-    
+
     def _plot_correlations(self, vals: Dict[str, np.ndarray]) -> None:
         """
         Generate configured correlation matrices from the accumulated data.
@@ -1019,7 +1040,7 @@ class BasePlotter(CEModule, ABC):
             Unified dictionary of all accumulated numeric data.
         """
         for corr in self.correlations:
-            if not check_dict_contains_keys(corr, required_keys=['x', 'y']):
+            if not check_dict_contains_keys(corr, required_keys=['x', 'y'], no_error=True):
                 continue
             x_labels = corr['x'].split(':')
             y_labels = corr['y'].split(':')
@@ -1030,19 +1051,19 @@ class BasePlotter(CEModule, ABC):
             y_data = np.stack([vals[y] for y in y_labels], axis=1)
             fig, axes, corr_matrix = self._plot_correlation(
                 x_data, y_data,
-                x_labels=x_labels, 
-                y_labels=y_labels, 
+                x_labels=x_labels,
+                y_labels=y_labels,
                 correlation_type=corr.get('type', 'spearman')
             )
             self.after_correlation_matrix(corr, corr_matrix, fig, axes)
             corr_name = corr.get('name', f"correlation_{corr['x']}_{corr['y']}")
             self.log_image(fig, corr_name)
             plt.close(fig)
-            
+
     ############################################################################
     # Plotting
     ############################################################################
-        
+
     def plot_vals(self) -> None:
         """
         Execute the plotting logic after all data have been collected.
@@ -1052,7 +1073,7 @@ class BasePlotter(CEModule, ABC):
             return
         vals = self.vals
         vals = add_transformed(self.transformed_values, vals)
-        
+
         try:
             self._plot_2dscatter_plots(vals)
         except Exception as e:

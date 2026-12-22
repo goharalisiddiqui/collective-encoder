@@ -2,9 +2,10 @@ import logging
 import math
 import os
 import shutil
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Union
 
 import matplotlib
+
 matplotlib.use("Agg")  # Non-interactive backend safe for headless servers & SLURM
 import matplotlib.pyplot as plt
 import numpy as np
@@ -214,8 +215,10 @@ def plot_metrics_csv(
 
                     out_log_file = os.path.join(output_dir, f"{base}_logscale.{plot_format}")
                     fig_log.savefig(out_log_file, dpi=dpi, bbox_inches="tight")
-                    plt.close(fig_log)
                     generated_files.append(out_log_file)
+                plt.close(fig_log)
+        else:
+            plt.close(fig)
 
     # ------------------------------------------------------------------
     # 2. Learning Rate Plot
@@ -335,8 +338,8 @@ def plot_metrics_csv(
                 ax.set_xlabel(x_col.capitalize(), fontsize=9)
                 ax.set_ylabel(metric_title, fontsize=9)
                 ax.grid(True, linestyle="--", alpha=0.4)
-                h, l = ax.get_legend_handles_labels()
-                if l:
+                _, lbls = ax.get_legend_handles_labels()
+                if lbls:
                     ax.legend(frameon=True, fontsize=8)
 
             elif ptype == "lr":
@@ -363,8 +366,8 @@ def plot_metrics_csv(
                 if all_lr_pos:
                     ax.set_yscale("log")
                 ax.grid(True, which="both", linestyle="--", alpha=0.4)
-                h, l = ax.get_legend_handles_labels()
-                if l:
+                _, lbls = ax.get_legend_handles_labels()
+                if lbls:
                     ax.legend(frameon=True, fontsize=8)
 
             elif ptype == "single":
@@ -378,8 +381,8 @@ def plot_metrics_csv(
                 ax.set_xlabel(x_col.capitalize(), fontsize=9)
                 ax.set_ylabel(clean_title, fontsize=9)
                 ax.grid(True, linestyle="--", alpha=0.4)
-                h, l = ax.get_legend_handles_labels()
-                if l:
+                _, lbls = ax.get_legend_handles_labels()
+                if lbls:
                     ax.legend(frameon=True, fontsize=8)
 
         # Hide any unused subplots in the grid

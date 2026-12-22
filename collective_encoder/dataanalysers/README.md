@@ -28,9 +28,5 @@ Data analysers are registered under the `"dataanalysers"` kind in [`__init__.py`
 
 | Registry Key | Class | Description |
 | :--- | :--- | :--- |
-| `LABELS` | `LabelsAnalyser` | Extracts target labels from datasets and plots 1D sequences, 2D scatter plots (`extra_2d`), and correlation matrices (`correlation`). |
-| `DATAPOINTS` | `DatapointsAnalyser` | Extracts raw datapoint features instead of target labels and runs the `LabelsAnalyser` plotting pipeline. |
-| `GRAPH_DATAPOINTS` | `GraphDatapointsAnalyser` | Extracts selective attributes from graph datasets via `labels_selection_map` and plots them. |
-| `LABELS_DIHEDRAL` | `LabelsDihedralAnalyser` | Specializes `LabelsAnalyser` with circular radian axes ($[-\pi, \pi]$) for dihedral angles. |
-| `DATAPOINTS_DIHEDRAL` | `DatapointsDihedralAnalyser` | Specializes `DatapointsAnalyser` with circular radian axes ($[-\pi, \pi]$). |
-| `GRAPH_DATAPOINTS_DIHEDRAL` | `GraphDatapointsDihedralAnalyser` | Converts cosine/sine graph features into dihedral angles in $[-\pi, \pi]$ and plots them. |
+| `SIMPLE` | `SimpleDataAnalyser` | Extracts labels and datapoint features from tabular/structural datasets and generates 1D sequences, histograms, 2D scatter plots, and correlation matrices. |
+| `GRAPH` | `GraphDataAnalyser` | Extracts bond-graph topology attributes and plots bond-length, angle, and dihedral distributions. |

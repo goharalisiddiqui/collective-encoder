@@ -13,7 +13,7 @@ save_checkpoint: False
 save_serial_model: False
 
 datamodule_args:
-  max_frames: 14
+  max_datapoints: 14
   sequential: true
   train_size: 10
   batch_size: 2

@@ -1,22 +1,70 @@
 import os
-import random
 import tarfile
 import urllib.request
 import zipfile
 from abc import ABC, abstractmethod
-from typing import Any, Dict, List, Optional, Tuple, Union
+from multiprocessing import Pool
+from typing import Any, Dict, List, Optional, Tuple
+
 import ase
-import numpy as np
 import MDAnalysis as mda
+import numpy as np
+import torch
 from tqdm import tqdm
 
+from collective_encoder.common.registry import get_module
 from collective_encoder.datalabelers.base import BaseLabeler
 from collective_encoder.datareaders.base_trajectory import (
     TrajectoryReaderBase,
-    _read_and_label,
+    _read_and_label_with_slots,
     collate_frame_label_dicts,
 )
-from collective_encoder.common.registry import get_module
+
+
+def _build_atoms_fast_worker(args: Tuple[Any, ...]) -> List[ase.Atoms]:
+    """
+    Build a list of :class:`ase.Atoms` objects from a pre-centered NumPy
+    positions array without stepping through an MDAnalysis trajectory.
+
+    Parameters
+    ----------
+    args : tuple
+        Ten-element tuple ``(positions_chunk, atns, residues, resids,
+        atomnames, cell, periodic, bonds, mol_name, mol_idx)``.
+
+    Returns
+    -------
+    list of ase.Atoms
+        Constructed molecular structures with matching atom arrays and metadata.
+    """
+    (
+        positions_chunk,
+        atns,
+        residues,
+        resids,
+        atomnames,
+        cell,
+        periodic,
+        bonds,
+        mol_name,
+        mol_idx,
+    ) = args
+    structs: List[ase.Atoms] = []
+    for pos in positions_chunk:
+        structure = ase.Atoms(
+            numbers=atns,
+            positions=pos,
+            cell=cell,
+            pbc=periodic,
+        )
+        structure.set_array("residuenames", residues)
+        structure.set_array("residuenumbers", resids)
+        structure.set_array("atomtypes", atomnames)
+        structure.info["bonds"] = bonds
+        structure.info["molecule_name"] = mol_name
+        structure.info["molecule_idx"] = mol_idx
+        structs.append(structure)
+    return structs
 
 class ExternalDatasetReaderBase(TrajectoryReaderBase, ABC):
     """
@@ -41,7 +89,7 @@ class ExternalDatasetReaderBase(TrajectoryReaderBase, ABC):
         "FROM_EXTERNAL"
     ]
     _IDENTIFIER = None  # To be defined by subclasses
-    
+
     _OPTIONAL_ARGS = TrajectoryReaderBase._OPTIONAL_ARGS.copy()
     _OPTIONAL_ARGS.update({
         'data_dir': None,
@@ -102,17 +150,17 @@ class ExternalDatasetReaderBase(TrajectoryReaderBase, ABC):
         Uses a stable directory without generating numbered run dirs.
         """
         if self.data_dir is None:
-            self._create_dir("md17_data", 
-                             var_name="data_dir", 
-                             use_existing=True, 
+            self._create_dir("md17_data",
+                             var_name="data_dir",
+                             use_existing=True,
                              in_exec_dir=True)
         else:
-            self._create_dir(self.data_dir, 
-                             var_name="data_dir", 
-                             use_existing=True, 
+            self._create_dir(self.data_dir,
+                             var_name="data_dir",
+                             use_existing=True,
                              base_type="absolute")
         self.log_debug(f"Resolved external dataset cache directory: {self.data_dir}")
-            
+
 
     def _download_file(self, url: str, destination: str):
         """
@@ -201,8 +249,8 @@ class ExternalDatasetReaderBase(TrajectoryReaderBase, ABC):
         for mol_name, filepath in zip(mol_names, filepaths):
             self.log_msg(f"Using cached dataset for '{mol_name}': {filepath}")
             try:
-                data = np.load(filepath)
-                raw_data = {k: data[k] for k in data.files}
+                with np.load(filepath) as data:
+                    raw_data = {k: data[k] for k in data.files}
             except Exception as e:
                 self.raise_error(f"Failed to load .npz file {filepath}: {e}")
             self.log_debug(
@@ -395,6 +443,204 @@ class ExternalDatasetReaderBase(TrajectoryReaderBase, ABC):
             return 1
         return max(probe) - min(probe) + 1
 
+    @staticmethod
+    def _get_mol_coords_array(mol_info: Dict[str, Any]) -> Optional[np.ndarray]:
+        """
+        Return the raw NumPy coordinate array ``(n_frames, n_atoms, 3)`` from
+        ``mol_info['raw_data']`` when present, otherwise ``None``.
+
+        Parameters
+        ----------
+        mol_info : dict
+            Molecule metadata dictionary from ``self.molecules_data``.
+
+        Returns
+        -------
+        numpy.ndarray or None
+            Coordinate array if found under ``'coords'`` or ``'R'``, else ``None``.
+        """
+        raw_data = mol_info.get("raw_data")
+        if not isinstance(raw_data, dict):
+            return None
+        for key in ("coords", "R"):
+            if key in raw_data and raw_data[key] is not None:
+                return raw_data[key]
+        return None
+
+    def _read_mol_frames_fast_dummy(
+        self,
+        mol_idx: int,
+        mol_info: Dict[str, Any],
+        local_indices: List[int],
+    ) -> List[ase.Atoms]:
+        """
+        Extract and center requested frames for a single molecule directly from
+        its in-memory NumPy coordinate array (bypassing per-frame MDAnalysis
+        iteration for ``DUMMY`` labelers on non-periodic systems).
+
+        Parameters
+        ----------
+        mol_idx : int
+            Index of the molecule in ``self.molecules_data``.
+        mol_info : dict
+            Molecule metadata dictionary.
+        local_indices : list of int
+            Frame indices to extract from this molecule's trajectory.
+
+        Returns
+        -------
+        list of ase.Atoms
+            Centered structures with metadata matching ``_read_and_label``.
+        """
+        coords = self._get_mol_coords_array(mol_info)
+        mol = mol_info["mol"]
+        atom_indices = mol.indices
+        idx_arr = np.asarray(local_indices, dtype=np.int64)
+
+        pos = np.asarray(coords[idx_arr][:, atom_indices, :], dtype=np.float64)
+        # Match trans.center_in_box(mol, center='geometry', point=[0,0,0], wrap=False)
+        pos -= pos.mean(axis=1, keepdims=True)
+
+        atns = mol_info["atns"]
+        at_elements = mol_info["at_elements"]
+        try:
+            residues = np.array([str(r.residue.resname) for r in mol.atoms])
+        except Exception:
+            residues = np.array(["UNK"] * mol.n_atoms)
+        try:
+            resids = np.array([r.residue.resid for r in mol.atoms])
+        except Exception:
+            resids = np.array([0] * mol.n_atoms)
+        try:
+            atomnames = np.array([str(a.name) for a in mol.atoms])
+        except Exception:
+            atomnames = np.array(at_elements)
+
+        cell = mol.dimensions[:3].copy() if mol.dimensions is not None else np.zeros(3)
+        periodic = not np.all(cell == 0)
+        bonds = mol_info["bonds"]
+        mol_name = mol_info["name"]
+
+        n_items = len(local_indices)
+        if self.parallel and n_items >= 4096:
+            n_workers = min(16, os.cpu_count() or 1, max(1, n_items // 1024))
+            if n_workers > 1:
+                chunks = np.array_split(pos, n_workers)
+                worker_args = [
+                    (
+                        chunk,
+                        atns,
+                        residues,
+                        resids,
+                        atomnames,
+                        cell,
+                        periodic,
+                        bonds,
+                        mol_name,
+                        mol_idx,
+                    )
+                    for chunk in chunks
+                    if len(chunk) > 0
+                ]
+                with Pool(processes=len(worker_args)) as pool:
+                    chunk_results = pool.map(_build_atoms_fast_worker, worker_args)
+                return [s for sub in chunk_results for s in sub]
+
+        return _build_atoms_fast_worker(
+            (
+                pos,
+                atns,
+                residues,
+                resids,
+                atomnames,
+                cell,
+                periodic,
+                bonds,
+                mol_name,
+                mol_idx,
+            )
+        )
+
+    def _read_mol_frames_with_labeler(
+        self,
+        mol_idx: int,
+        mol_info: Dict[str, Any],
+        local_indices: List[int],
+        labeler: BaseLabeler,
+    ) -> Tuple[List[ase.Atoms], List[Any], List[int]]:
+        """
+        Read and label all requested frames for a single molecule in one batched
+        sequential or multiprocessing call.
+
+        Parameters
+        ----------
+        mol_idx : int
+            Index of the molecule in ``self.molecules_data``.
+        mol_info : dict
+            Molecule metadata dictionary.
+        local_indices : list of int
+            Frame indices to read for this molecule.
+        labeler : BaseLabeler
+            Initialized labeler bound to this molecule's Universe.
+
+        Returns
+        -------
+        tuple of (list of ase.Atoms, list, list of int)
+            ``(mol_traj, mol_labels, failed_indices)``.
+        """
+        n_items = len(local_indices)
+        if not self.parallel or n_items < 64:
+            worker_args = (
+                0,
+                mol_info["u"],
+                self.selection,
+                mol_info["atns"],
+                mol_info["at_elements"],
+                local_indices,
+                labeler,
+            )
+            traj, lbls, failed, valid_local_slots = _read_and_label_with_slots(worker_args)
+        else:
+            n_workers = min(16, os.cpu_count() or 1, max(1, n_items))
+            chunks = [local_indices[i::n_workers] for i in range(n_workers)]
+            chunks = [c for c in chunks if c]
+            worker_args = [
+                (
+                    i + 1,
+                    mol_info["u"].copy(),
+                    self.selection,
+                    mol_info["atns"],
+                    mol_info["at_elements"],
+                    chunk,
+                    labeler,
+                )
+                for i, chunk in enumerate(chunks)
+            ]
+            with Pool(processes=len(worker_args)) as pool:
+                chunk_results = pool.map(_read_and_label_with_slots, worker_args)
+
+            traj_slots = [None] * n_items
+            lbl_slots = [None] * n_items
+            failed = []
+            eff_workers = len(worker_args)
+            for w_idx, (w_traj, w_lbl, w_failed, w_slots) in enumerate(chunk_results):
+                failed.extend(w_failed)
+                for local_slot, s_item, l_item in zip(w_slots, w_traj, w_lbl):
+                    orig_pos = w_idx + local_slot * eff_workers
+                    traj_slots[orig_pos] = s_item
+                    lbl_slots[orig_pos] = l_item
+            valid_local_slots = [i for i, s in enumerate(traj_slots) if s is not None]
+            traj = [traj_slots[i] for i in valid_local_slots]
+            lbls = [lbl_slots[i] for i in valid_local_slots]
+
+        bonds = mol_info["bonds"]
+        mol_name = mol_info["name"]
+        for struct in traj:
+            struct.info["bonds"] = bonds
+            struct.info["molecule_name"] = mol_name
+            struct.info["molecule_idx"] = mol_idx
+        return traj, lbls, failed, valid_local_slots
+
     def read(
         self,
         indices: List[List[int]],
@@ -407,7 +653,9 @@ class ExternalDatasetReaderBase(TrajectoryReaderBase, ABC):
 
         When multiple molecules are configured, each sequence/sample in ``indices``
         randomly selects one of the loaded molecules and reads its consecutive frames
-        from that molecule's trajectory.
+        from that molecule's trajectory. Batches frame extraction per molecule across
+        each split, using direct vectorized NumPy centering for ``DUMMY`` labelers
+        on non-periodic systems and multiprocessing when ``self.parallel`` is enabled.
         """
         if labeler_type in (None, "Dummy"):
             labeler_type_resolved = "DUMMY"
@@ -441,6 +689,19 @@ class ExternalDatasetReaderBase(TrajectoryReaderBase, ABC):
             f"seq_span={seq_span}, n_molecules={n_molecules}"
         )
 
+        # Determine if fast vectorized NumPy path is valid for every molecule
+        can_use_fast_dummy = labeler_type_resolved == "DUMMY" and all(
+            self._get_mol_coords_array(m) is not None
+            and (
+                m["mol"].dimensions is None
+                or bool(np.all(m["mol"].dimensions[:3] == 0))
+            )
+            for m in self.molecules_data
+        )
+        has_non_trivial_postproc = any(
+            getattr(p, "_IDENTIFIER", "") != "CHUNK" for p in self.processors
+        )
+
         trajs, labels = (), ()
         for seq_idx, raw_seq in enumerate(
             tqdm(
@@ -462,17 +723,28 @@ class ExternalDatasetReaderBase(TrajectoryReaderBase, ABC):
                 labels += (collate_frame_label_dicts([], self.label_list),)
                 continue
 
-            split_traj: List[ase.Atoms] = []
-            split_label: List[Any] = []
-            split_failed: List[int] = []
+            # Resolve all (mol_idx, local_frame_idx) pairs for this split up front
             expected_indices_flat: List[int] = []
             resolved_samples_log: List[Tuple[str, int, List[int]]] = []
+            mol_positions: Dict[int, List[int]] = {}
+            mol_local_indices: Dict[int, List[int]] = {}
+            global_pos = 0
+
+            mol_valid_counts = [
+                max(1, m["n_frames"] - seq_span + 1) for m in self.molecules_data
+            ]
+            cum_valid = np.cumsum([0] + mol_valid_counts)
+            total_valid = int(cum_valid[-1])
 
             for raw_idx in raw_seq_list:
-                mol_idx = 0 if n_molecules == 1 else random.randrange(n_molecules)
+                if n_molecules == 1:
+                    mol_idx = 0
+                    local_start = int(raw_idx) % mol_valid_counts[0]
+                else:
+                    mapped_idx = int(raw_idx) % total_valid
+                    mol_idx = int(np.searchsorted(cum_valid, mapped_idx, side="right") - 1)
+                    local_start = int(mapped_idx - cum_valid[mol_idx])
                 mol_info = self.molecules_data[mol_idx]
-                max_valid_start = max(1, mol_info["n_frames"] - seq_span + 1)
-                local_start = int(raw_idx) % max_valid_start
 
                 expanded_local = [local_start]
                 for processor in self.processors:
@@ -482,24 +754,71 @@ class ExternalDatasetReaderBase(TrajectoryReaderBase, ABC):
                     (mol_info["name"], int(raw_idx), [int(x) for x in expanded_local])
                 )
 
-                worker_args = (
-                    0,
-                    mol_info["u"],
-                    self.selection,
-                    mol_info["atns"],
-                    mol_info["at_elements"],
-                    expanded_local,
-                    mol_labelers[mol_idx],
-                )
-                sample_traj, sample_label, sample_failed = _read_and_label(worker_args)
-                for struct in sample_traj:
-                    struct.info["bonds"] = mol_info["bonds"]
-                    struct.info["molecule_name"] = mol_info["name"]
-                    struct.info["molecule_idx"] = mol_idx
+                pos_list = mol_positions.setdefault(mol_idx, [])
+                idx_list = mol_local_indices.setdefault(mol_idx, [])
+                for f_idx in expanded_local:
+                    pos_list.append(global_pos)
+                    idx_list.append(int(f_idx))
+                    global_pos += 1
 
-                split_traj.extend(sample_traj)
-                split_label.extend(sample_label)
-                split_failed.extend(sample_failed)
+            n_total = global_pos
+            split_traj_slots: List[Optional[ase.Atoms]] = [None] * n_total
+            split_label_slots: Optional[List[Any]] = (
+                None
+                if (can_use_fast_dummy and not has_non_trivial_postproc)
+                else [None] * n_total
+            )
+            split_failed: List[int] = []
+
+            if can_use_fast_dummy:
+                dummy_key = self.label_list[0] if self.label_list else "dummylabeler"
+                zero_lbl_dict = {dummy_key: np.zeros((1, 1), dtype=float)}
+                for mol_idx, local_idx_list in mol_local_indices.items():
+                    mol_structs = self._read_mol_frames_fast_dummy(
+                        mol_idx, self.molecules_data[mol_idx], local_idx_list
+                    )
+                    positions = mol_positions[mol_idx]
+                    for dst_pos, struct in zip(positions, mol_structs):
+                        split_traj_slots[dst_pos] = struct
+                        if split_label_slots is not None:
+                            split_label_slots[dst_pos] = zero_lbl_dict
+            else:
+                for mol_idx, local_idx_list in mol_local_indices.items():
+                    mol_traj, mol_lbls, mol_failed, mol_valid_slots = (
+                        self._read_mol_frames_with_labeler(
+                            mol_idx,
+                            self.molecules_data[mol_idx],
+                            local_idx_list,
+                            mol_labelers[mol_idx],
+                        )
+                    )
+                    split_failed.extend(mol_failed)
+                    positions = mol_positions[mol_idx]
+                    for local_slot, struct, lbl in zip(
+                        mol_valid_slots, mol_traj, mol_lbls
+                    ):
+                        dst_pos = positions[local_slot]
+                        split_traj_slots[dst_pos] = struct
+                        split_label_slots[dst_pos] = lbl
+
+            split_traj: List[ase.Atoms] = (
+                [s for s in split_traj_slots if s is not None]
+                if split_failed
+                else split_traj_slots  # type: ignore[assignment]
+            )
+            if split_label_slots is None:
+                dummy_key = self.label_list[0] if self.label_list else "dummylabeler"
+                split_label: Any = {
+                    dummy_key: torch.zeros(
+                        (len(split_traj), 1), dtype=torch.get_default_dtype()
+                    )
+                }
+            else:
+                split_label = (
+                    [lbl for lbl in split_label_slots if lbl is not None]
+                    if split_failed
+                    else split_label_slots
+                )
 
             self.log_debug(
                 f"Sequence {seq_idx}: resolved per-sample (molecule, raw_idx, read_frames): "

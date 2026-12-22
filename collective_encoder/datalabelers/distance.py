@@ -1,6 +1,7 @@
-import numpy as np
+from typing import Dict, List, Optional, Union
+
 import MDAnalysis as mda
-from typing import Optional, Dict, List, Union
+import numpy as np
 
 from .base import BaseLabeler
 from .mda import MDALabeler
@@ -78,9 +79,13 @@ class DistanceValueLabeler(MDALabeler):
 
         dists = []
         for atoms in self.dist_atoms:
+            box = atoms.dimensions
+            if box is not None and np.all(box[:3] == 0):
+                box = None
             dist = distance_array(
                 atoms[0].position.reshape(1, 3),
-                atoms[1].position.reshape(1, 3)
+                atoms[1].position.reshape(1, 3),
+                box=box,
             ).flatten()[0]
             dists.append(dist)
 

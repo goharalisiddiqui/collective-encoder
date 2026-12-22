@@ -43,8 +43,9 @@ Losses are registered under the `"losses"` kind in [`__init__.py`](__init__.py) 
 | `CELossMSEDict` | `CELossMSEDict` | Dictionary-based MSE loss for multi-head outputs (e.g., bond lengths, angles, dihedrals in `BGE`). |
 | `CELossNLL` | `CELossNLL` | Gaussian Negative Log-Likelihood reconstruction loss. |
 | `CELossLatent` | `CELossLatent` | Supervises the latent space directly against target labels. |
-| `CELossSteric` | `CELossSteric` | Physics-informed loss penalizing steric clashes (interatomic distances below a threshold). |
-| `CELossBondDeviation` | `CELossBondDeviation` | Physics-informed loss penalizing non-physical covalent bond length deviations. |
-| `CELossKLDUniformGaussian` | `CELossKLDUniformGaussian` | Standard VAE Kullback-Leibler divergence against an isotropic Gaussian prior. |
-| `CELossKLDGaussianMixture` | `CELossKLDGaussianMixture` | KLD against a learnable or fixed Gaussian Mixture prior. |
-| `CELossKLDFlow` | `CELossKLDFlow` | KLD with a normalizing flow prior. |
+| `CELossSteric` | `CELossSteric` | Physics-informed loss penalizing non-bonded steric clashes on `output` (optional `bond_indices` excludes bonded pairs). |
+| `CELossBondDeviation` | `CELossBondDeviation` | Physics-informed loss penalizing covalent bond length deviations on `output`. |
+| `CELossKLDUniformGaussian` | `CELossKLDUniformGaussian` | Standard VAE Kullback-Leibler divergence against an isotropic Gaussian prior with optional KLD capacity schedulers (`fixed`, `linear`, `auto`). |
+| `CELossKLDGaussianMixture` | `CELossKLDGaussianMixture` | KLD against a multi-component Gaussian Mixture prior (`n_components`). |
+
+> **Note**: `CELossKLDFlow` (`kld_flow.py`) is currently experimental/quarantined and unregistered until its normalizing-flow implementation is completed.

@@ -2,7 +2,7 @@ import math
 from typing import Optional
 
 import torch
-from torch import nn, Tensor
+from torch import Tensor, nn
 from torch_geometric.nn import GraphNorm, MessagePassing
 from torch_geometric.utils import softmax
 
@@ -126,11 +126,11 @@ class ScalarFeatureEmbedding(nn.Module):
     processing ``x[:, f:f+1]``. Each MLP outputs ``(N, out_dim)``, and the
     final embedding ``h`` is the sum scaled by ``1 / sqrt(in_dim)``.
     """
-    def __init__(self, 
-                 in_dim: int, 
-                 out_dim: int, 
-                 hidden_dim: int = 128, 
-                 activation=nn.ELU(), 
+    def __init__(self,
+                 in_dim: int,
+                 out_dim: int,
+                 hidden_dim: int = 128,
+                 activation=nn.ELU(),
                  dtype=TENSOR_PRECISION):
         """Initialize per-feature scalar embedding MLPs.
 
@@ -192,12 +192,12 @@ class AttentionMP(MessagePassing):
     Aggregation: sum over j -> i
     Output: residual + linear projection + optional norm & activation handled externally.
     """
-    def __init__(self, 
-                 node_feat_dim: int, 
-                 edge_feat_dim: int, 
-                 hidden_dim: int = 128, 
-                 heads: int = 4, 
-                 dropout: float = 0.0, 
+    def __init__(self,
+                 node_feat_dim: int,
+                 edge_feat_dim: int,
+                 hidden_dim: int = 128,
+                 heads: int = 4,
+                 dropout: float = 0.0,
                  dtype=TENSOR_PRECISION):
         """Initialize the multi-head attention message passing layer.
 
@@ -239,7 +239,7 @@ class AttentionMP(MessagePassing):
         self.edge_msg = nn.Linear(edge_feat_dim, hidden_dim, bias=False, dtype=dtype)
 
         self.beta = nn.Sequential(
-            nn.Linear(hidden_dim*3, 1, bias=False, dtype=dtype), 
+            nn.Linear(hidden_dim*3, 1, bias=False, dtype=dtype),
             nn.Sigmoid()
         )
 
@@ -319,7 +319,7 @@ class AttentionMP(MessagePassing):
         msg = alpha * (v + e_msg)  # (E, heads, d_head)
 
         msg = msg.view(-1, self.hidden_dim)  # (E, hidden_dim)
-              
+
         return msg
 
     def update(self, aggr_out: Tensor, x_orig: Tensor) -> Tensor:

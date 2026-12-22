@@ -1,5 +1,6 @@
 
 from typing import Tuple
+
 import torch
 from torch import nn
 from torch.nn import functional as F
@@ -46,11 +47,11 @@ def confine_to_domain(
     cumwidths = F.pad(cumwidths, pad=(1, 0), mode="constant", value=0.0)    # Pad with zero at the beginning to represent the left boundary
     cumwidths = (upper_bound - lower_bound) * cumwidths + lower_bound       # Scale and shift to fit the specified domain
     cumwidths[..., 0] = lower_bound                                         # Ensure the first cumulative width is exactly the left boundary
-    cumwidths[..., -1] = upper_bound                                        # Ensure the last cumulative width is exactly the right boundary                         
-    widths = cumwidths[..., 1:] - cumwidths[..., :-1]                       # Recalculate widths to ensure they sum to the correct total after enforcing minimum width 
-    
+    cumwidths[..., -1] = upper_bound                                        # Ensure the last cumulative width is exactly the right boundary
+    widths = cumwidths[..., 1:] - cumwidths[..., :-1]                       # Recalculate widths to ensure they sum to the correct total after enforcing minimum width
+
     return widths, cumwidths
-    
+
 
 class RealNVP(nn.Module):
     """
@@ -61,10 +62,10 @@ class RealNVP(nn.Module):
     """
 
     def __init__(
-        self, 
-        mask, 
-        hidden_units=20, 
-        spline_knots=31, 
+        self,
+        mask,
+        hidden_units=20,
+        spline_knots=31,
         domain=(-10.0, 10.0),
         min_bin_width=DEFAULT_MIN_BIN_WIDTH,
         min_bin_height=DEFAULT_MIN_BIN_HEIGHT,
@@ -105,7 +106,7 @@ class RealNVP(nn.Module):
         num_transformed = int(mask.sum())
         num_identity = mask.shape[0] - num_transformed
         num_bins = spline_knots - 1
-        
+
         if min_bin_width * num_bins > 1.0:
             raise ValueError("Minimal bin width too large for the number of bins")
         if min_bin_height * num_bins > 1.0:
@@ -127,14 +128,14 @@ class RealNVP(nn.Module):
             nn.Linear(hidden_units, num_transformed * (spline_knots - 1)),
             nn.Softplus()
         )
-        
+
         self.num_bins = num_bins
         self.min_bin_width = min_bin_width
         self.min_bin_height = min_bin_height
         self.min_derivative = min_derivative
         self.mask = mask
         self.domain = domain
-    
+
     def network(self, inputs):
         """
         Compute rational-quadratic spline parameters from masked inputs.
@@ -157,24 +158,23 @@ class RealNVP(nn.Module):
         cumheights : torch.Tensor
             Cumulative bin boundaries along the output domain.
         """
-        min_bin_width, min_bin_height, min_derivative, num_bins = (
-            self.min_bin_width, 
-            self.min_bin_height, 
-            self.min_derivative, 
-            self.num_bins
+        min_bin_width, min_bin_height, min_derivative = (
+            self.min_bin_width,
+            self.min_bin_height,
+            self.min_derivative,
         )
         left, right = self.domain
-        
+
         x = inputs * self.mask
         x = self.transform_nn(x)
         widths, heights, derivatives = self.widths_layer(x), self.heights_layer(x), self.derivatives_layer(x)
-        
+
         widths, cumwidths = confine_to_domain(widths, min_bin_width, left, right)
         heights, cumheights = confine_to_domain(heights, min_bin_height, left, right)
         derivatives = min_derivative + derivatives
-        
+
         return widths, heights, derivatives, cumwidths, cumheights
-        
+
     def forward(self, inputs):
         """
         Apply the forward rational-quadratic spline coupling transformation.
@@ -192,7 +192,7 @@ class RealNVP(nn.Module):
             Log absolute Jacobian determinant of the forward transformation.
         """
         return nsf_forward(inputs, *self.network(inputs))
-    
+
     def inverse(self, inputs):
         """
         Apply the inverse rational-quadratic spline coupling transformation.
@@ -210,16 +210,16 @@ class RealNVP(nn.Module):
             Log absolute Jacobian determinant of the inverse transformation.
         """
         return nsf_inverse(inputs, *self.network(inputs))
-        
-        
-        
+
+
+
 
     # def _log_prob(self, inputs, context):
     #     embedded_context = self._embedding_net(context)
     #     noise, logabsdet = self._transform(inputs, context=embedded_context)
     #     log_prob = self._distribution.log_prob(noise, context=embedded_context)
     #     return log_prob + logabsdet
-    
+
     # def sample(self, num_samples, context=None, batch_size=None):
     #     """Generates samples from the distribution. Samples can be generated in batches.
 
@@ -306,7 +306,7 @@ class RealNVP(nn.Module):
     #     """
     #     noise, _ = self._transform(inputs, context=self._embedding_net(context))
     #     return noise
-    
+
     # def mean(self, context=None):
     #     if context is not None:
     #         context = torch.as_tensor(context)

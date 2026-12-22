@@ -1,14 +1,12 @@
 import os
-
 from glob import glob
-from typing import List, Dict, Tuple, Union, Any
-
-import numpy as np
-import ase
-import MDAnalysis as mda
+from typing import Any, Dict
 
 import gslibs.validation as gsv
+import MDAnalysis as mda
+
 from collective_encoder.datareaders.base_trajectory import TrajectoryReaderBase
+
 
 class CompressedTrajectoryReader(TrajectoryReaderBase):
     """
@@ -79,7 +77,7 @@ class CompressedTrajectoryReader(TrajectoryReaderBase):
                                       require_one=True)
         if self.coord_glob:
             self.log_msg(f"Loading trajectory files matching glob pattern: {self.coord_glob}")
-            traj_files = glob(self.coord_glob)
+            traj_files = sorted(glob(self.coord_glob))
             if not traj_files:
                 self.raise_error(f"No files found for pattern {self.coord_glob}")
             self.log_msg(f"Found {len(traj_files)} files")

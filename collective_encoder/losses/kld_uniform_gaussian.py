@@ -1,4 +1,3 @@
-from abc import ABC, abstractmethod
 from typing import Any, Dict, Tuple
 
 import torch
@@ -33,16 +32,16 @@ class CELossKLDUniformGaussian(CELossBase):
         "kld_max_type": 'Fixed',
         "kld_max_scheduler_args": None,
     }
-    
-    def __init__(self, 
-                args: Dict[str, Any] = None, 
+
+    def __init__(self,
+                args: Dict[str, Any] = None,
                 **kwargs) -> None:
         super().__init__(args, **kwargs)
-        
-        self.kld_scheduler = KLDResolver(self.kld_max_type, 
+
+        self.kld_scheduler = KLDResolver(self.kld_max_type,
                                         self.kld_max_scheduler_args,
                                         **kwargs)
-    
+
     def on_validation_epoch_end(self, plmodule):
         """
         Hook called at the end of a validation epoch to update the KLD capacity scheduler.
@@ -53,12 +52,12 @@ class CELossKLDUniformGaussian(CELossBase):
             The parent Lightning module.
         """
         self.kld_scheduler.on_validation_epoch_end(plmodule)
-    
-    def kld(self, 
-                inp: torch.Tensor, 
-                latent: torch.Tensor, 
-                output: torch.Tensor, 
-                labels: torch.Tensor, 
+
+    def kld(self,
+                inp: torch.Tensor,
+                latent: torch.Tensor,
+                output: torch.Tensor,
+                labels: torch.Tensor,
                 meta: Dict[str, torch.Tensor],
                 ) -> torch.Tensor:
         """
@@ -91,16 +90,16 @@ class CELossKLDUniformGaussian(CELossBase):
         kld = -0.5 * torch.sum(1 + logvar - mu.pow(2) - logvar.exp(), axis=1)
         return kld
 
-    def forward(self, 
-                inp: torch.Tensor, 
-                latent: torch.Tensor, 
-                output: torch.Tensor, 
-                labels: torch.Tensor, 
+    def forward(self,
+                inp: torch.Tensor,
+                latent: torch.Tensor,
+                output: torch.Tensor,
+                labels: torch.Tensor,
                 meta: Dict[str, torch.Tensor],
                 ) -> Tuple[torch.Tensor, Dict[str, torch.Tensor]]:
         """
         Compute the total regularized KLD loss.
-        
+
         Applies a constraint via the KLD capacity scheduler. If the mean KLD
         is below the scheduler's max value, the loss penalty is zeroed out.
 
@@ -124,10 +123,10 @@ class CELossKLDUniformGaussian(CELossBase):
         """
         loss_kld = self.kld(inp, latent, output, labels, meta)
         loss_reg = torch.mean(loss_kld, dim=0)
-        
-        meta = {"kld" : loss_reg}
+
+        meta = {"kld": loss_reg.detach()}
         kld_max = self.kld_scheduler.get_kld_max()
         if loss_reg <= kld_max:
-            loss_reg *= 0.0
-        
+            loss_reg = loss_reg * 0.0
+
         return loss_reg, meta

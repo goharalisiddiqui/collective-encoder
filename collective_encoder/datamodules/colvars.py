@@ -1,7 +1,7 @@
 from typing import Any, Dict
 
-from collective_encoder.datamodules.coordinates import CoordinatesDataModule
 from collective_encoder.common.registry import get_module
+from collective_encoder.datamodules.coordinates import CoordinatesDataModule
 
 
 class ColvarsDataModule(CoordinatesDataModule):

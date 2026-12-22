@@ -1,6 +1,8 @@
+import copy
 import logging
 import os
 import re
+import shlex
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 import numpy as np
@@ -368,10 +370,19 @@ class OptunaObjective:
         dict
             Results containing metrics and paths from the training run.
         """
+        trainer_settings = {"module": "trainer"}
+        merged_config: Dict[str, Any] = {}
+        default_cfg_path = crb.get_default_config_path(trainer_settings)
+        if os.path.isfile(default_cfg_path):
+            with open(default_cfg_path, "r") as f:
+                merged_config = yaml.safe_load(f) or {}
+        from gslibs.utils.common import recursive_update
+        recursive_update(merged_config, copy.deepcopy(trial_config))
+
         config, metargs = crb.prepare_from_config(
-            trial_config,
-            settings={"module": "trainer"},
-            debug=self.debug
+            merged_config,
+            settings=trainer_settings,
+            debug=self.debug,
         )
         try:
             results = run_training_experiment(
@@ -423,8 +434,8 @@ class OptunaObjective:
         )
 
         # Ensure job executes from working directory so relative dataset/trajectory paths resolve
-        driver.add_command(f"cd {os.path.abspath(os.getcwd())}")
-        driver.add_command(f"collective-encoder-train --config {os.path.abspath(trial_config_file)}")
+        driver.add_command(f"cd {shlex.quote(os.path.abspath(os.getcwd()))}")
+        driver.add_command(f"collective-encoder-train --config {shlex.quote(os.path.abspath(trial_config_file))}")
 
         _log.info(f"Submitting Slurm job for Trial {trial.number} from {slurm_job_dir}")
         job_id = driver.submit_slurm()

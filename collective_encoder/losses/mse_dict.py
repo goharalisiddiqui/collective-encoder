@@ -142,7 +142,7 @@ class CELossMSEDict(CELossBase):
                 if valid.any():
                     raw_loss = loss_fn(out_t[valid], lbl_t[valid])
                 else:
-                    raw_loss = out_t.sum() * 0.0
+                    raw_loss = torch.zeros((), device=out_t.device, dtype=out_t.dtype)
                     has_valid = False
             else:
                 raw_loss = loss_fn(out_t, lbl_t)
@@ -166,7 +166,7 @@ class CELossMSEDict(CELossBase):
             else:
                 weighted = raw_loss * weight
                 terms.append(weighted)
-                logged_losses[key] = weighted
+                logged_losses[key] = weighted.detach()
 
         if self.accumulation == 'sum':
             loss = sum(terms)

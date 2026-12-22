@@ -1,14 +1,13 @@
-from typing import List, Optional, Dict, Union, Tuple
 import warnings
+from typing import Dict, List, Optional, Tuple, Union
 
 import ase
-
 import torch
-from torch.utils.data import Dataset, DataLoader
-
-from .base import BaseDataset
+from torch.utils.data import DataLoader, Dataset
 
 from collective_encoder.datareaders.base import BaseDataReader
+
+from .base import BaseDataset
 from .utils.soap import soap_modifications
 
 
@@ -36,7 +35,7 @@ class SOAPDataset(Dataset, BaseDataset):
     kwargs : dict
         Additional keyword arguments.
     """
-    
+
     _IDENTIFIER = "SOAP"
     _REQUIRED_ARGS = ['selected_atoms', 'cutoff']
     _OPTIONAL_ARGS = {
@@ -46,10 +45,10 @@ class SOAPDataset(Dataset, BaseDataset):
         'n_radial': 4,
         'excluded_types': [1],  # Exclude hydrogen by default
     }
-    
+
     @classmethod
-    def _prepare_dataset(cls, 
-                         dataset_args: Dict[str, Union[float, int, str]], 
+    def _prepare_dataset(cls,
+                         dataset_args: Dict[str, Union[float, int, str]],
                          datareader: BaseDataReader) \
         -> Tuple[type, Dict[str, Union[float, int, str]], type]:
         """
@@ -63,16 +62,18 @@ class SOAPDataset(Dataset, BaseDataset):
             Data reader instance (to inject information into dataset args).
         """
         return cls, soap_modifications({**dataset_args}, datareader), DataLoader
-    
+
     def __init__(
         self,
         structures: List[ase.Atoms],
         labels: List[float],
+        args: Dict[str, Union[float, int, str]] = None,
         dataset_args: Dict[str, Union[float, int, str]] = None,
         **kwargs,
     ):
         Dataset.__init__(self)
-        BaseDataset.__init__(self, dataset_args=dataset_args, **kwargs)
+        resolved_args = args if args is not None else dataset_args
+        BaseDataset.__init__(self, args=resolved_args, **kwargs)
         self.max_angular = max(self.angular_list)
         # initialize and store the featomic calculator inside the class
         self.spex = featomic.torch.SphericalExpansion(
@@ -125,7 +126,7 @@ class SOAPDataset(Dataset, BaseDataset):
                             sel_map,
                             axis="properties",
                             selection=mts.Labels(
-                                "neighbor_type", 
+                                "neighbor_type",
                                 torch.tensor(self.included_types).reshape(-1, 1),
                             ),
                         )
@@ -139,7 +140,7 @@ class SOAPDataset(Dataset, BaseDataset):
         self.descriptors = descriptors
         self.labels = self._normalize_labels_to_list(labels, len(structures))
         self.log_msg(f"Loaded {self.descriptors.shape[0]} data points with {self.descriptors.shape[1]} selected atoms.")
-        
+
         # sum the atoms dimension
         self.descriptors = self.descriptors.sum(dim=1)
 
@@ -148,7 +149,7 @@ class SOAPDataset(Dataset, BaseDataset):
 
         self.num_inputs = self.descriptors.shape[-1]
         self.log_msg(f"Each data point has input dimension {self.num_inputs}.")
-        
+
     def __len__(self):
         """
         Return the number of samples in the dataset.
@@ -175,7 +176,7 @@ class SOAPDataset(Dataset, BaseDataset):
             Tuple of `(descriptors, labels)` as PyTorch tensors.
         """
         return self.descriptors[index], self.labels[index]
-    
+
     def get_data(self):
         """
         Get all descriptors and labels.
@@ -186,7 +187,7 @@ class SOAPDataset(Dataset, BaseDataset):
             Tuple of (descriptors, labels).
         """
         return self.descriptors, self.labels
-    
+
     def get_norm_data(self):
         """
         Return array of data used to fit normalizers (scalers).
@@ -197,7 +198,7 @@ class SOAPDataset(Dataset, BaseDataset):
             Data to be normalized.
         """
         return self.descriptors
-    
+
     def get_datapoint_shape(self):
         """
         Return the shape of a single data point's features.
@@ -218,8 +219,8 @@ class SOAPDataset(Dataset, BaseDataset):
         MetatomicSOAPDataset
             A dataset wrapper compatible with Metatomic pipelines.
         """
-        return MetatomicSOAPDataset(self.spex, 
-                                    self.selected_keys, 
+        return MetatomicSOAPDataset(self.spex,
+                                    self.selected_keys,
                                     self.selected_atoms,
                                     included_types=self.included_types)
 
@@ -229,18 +230,14 @@ class SOAPDataset(Dataset, BaseDataset):
 
 try:
     import featomic.torch
-    
-    import metatensor
     import metatensor.torch as mts
     from metatensor.torch import Labels
-
-    import metatomic.torch as mta
-    from metatomic.torch import System, ModelOutput
+    from metatomic.torch import ModelOutput, System
 
 
     class MetatomicSOAPDataset(torch.nn.Module):
-        def __init__(self, spex, 
-                    selected_keys, 
+        def __init__(self, spex,
+                    selected_keys,
                     selected_atoms: List[int],
                     included_types: List[int]
                     ):
@@ -254,7 +251,7 @@ try:
                 "included_types",
                 torch.tensor(included_types, dtype=torch.int32).reshape(-1, 1)
             )
-        
+
         def get_atomic_types(self):
             return [a for a in range(0, 119)]  # all elements
 
@@ -281,10 +278,10 @@ try:
                 )
             else:
                 selected_cores: mts.Labels = selected_atoms
-        
+
             # computes the spherical expansion
             spex = self.spex(
-                systems, selected_samples=selected_atoms, selected_keys=self.selected_keys
+                systems, selected_samples=selected_cores, selected_keys=self.selected_keys
             )
 
             # then manipulate the tensormap to remove some of the sparsity
@@ -313,7 +310,7 @@ try:
                                 sel_map,
                                 axis="properties",
                                 selection=mts.Labels(
-                                    "neighbor_type", 
+                                    "neighbor_type",
                                     self.included_types,
                                 ),
                             )

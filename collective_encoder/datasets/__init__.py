@@ -7,7 +7,8 @@ tensors or graph structures required by the downstream neural network architectu
 """
 
 
-from collective_encoder.common.registry import define_kind, register, lazy_exports
+from collective_encoder.common.registry import define_kind, lazy_exports, register
+
 from .base import BaseDataset
 
 define_kind("datasets", BaseDataset)

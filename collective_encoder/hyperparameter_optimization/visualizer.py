@@ -2,7 +2,7 @@
 
 import logging
 import os
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import List, Optional, Tuple, Union
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -221,11 +221,12 @@ def plot_2d_heatmaps_static(df: pd.DataFrame, param_names: List[str], metric_nam
                 plt.title(f"Heatmap: {clean_metric_name} ({p1} vs. {p2})", fontsize=13, fontweight="bold")
 
                 # Annotate values inside cells
+                pivot_mean = float(np.nanmean(pivot.values))
                 for row_idx in range(pivot.shape[0]):
                     for col_idx in range(pivot.shape[1]):
                         val = pivot.values[row_idx, col_idx]
                         if not np.isnan(val):
-                            plt.text(col_idx, row_idx, f"{val:.4g}", ha="center", va="center", color="white" if val > pivot.values.mean() else "black", fontsize=9, fontweight="bold")
+                            plt.text(col_idx, row_idx, f"{val:.4g}", ha="center", va="center", color="white" if val > pivot_mean else "black", fontsize=9, fontweight="bold")
 
                 plt.tight_layout()
                 out_name = f"heatmap_{p1}_vs_{p2}_{clean_metric_name}.png"
@@ -351,9 +352,13 @@ def export_study_csv_and_markdown(study: optuna.Study, df: pd.DataFrame, output_
                 f.write(f"- **Trial #{bt.number}**: Objective Values=`{bt.values}` | Parameters: `{bt.params}`\n")
 
         f.write("\n### All Completed Trials:\n\n")
-        # Format preview table in markdown
+        # Format preview table in markdown (gracefully fall back if tabulate is absent)
         preview_df = df.head(50)
-        f.write(preview_df.to_markdown(index=False) if hasattr(preview_df, "to_markdown") else preview_df.to_string())
+        try:
+            table_str = preview_df.to_markdown(index=False)
+        except (ImportError, AttributeError):
+            table_str = preview_df.to_string(index=False)
+        f.write(table_str)
         f.write("\n")
 
     return csv_path, md_path

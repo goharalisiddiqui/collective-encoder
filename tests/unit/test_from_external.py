@@ -1,10 +1,9 @@
-import os
-import pytest
-import numpy as np
 import MDAnalysis as mda
+import numpy as np
+import pytest
 
-from collective_encoder.datalabelers.from_external import FromExternalLabeler
 from collective_encoder.common.registry import get_module
+from collective_encoder.datalabelers.from_external import FromExternalLabeler
 from collective_encoder.datareaders.external_dataset import ExternalDatasetReaderBase
 
 

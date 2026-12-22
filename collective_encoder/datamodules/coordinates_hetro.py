@@ -11,7 +11,6 @@ from collective_encoder.datamodules.coordinates import CoordinatesDataModule
 from collective_encoder.datareaders.base import BaseDataReader
 from collective_encoder.datasets.resolver import get_dataset_cls_dl
 
-
 _DR_META_KEYS = {
     "datareader_type",
     "type",
@@ -286,8 +285,17 @@ class HeterogeneousCoordinatesDataModule(CoordinatesDataModule):
                 sum_w = float(k)
             counts = [int(np.round((w / sum_w) * total_count)) for w in weights]
             diff = total_count - sum(counts)
-            for i in range(abs(diff)):
-                counts[i % k] += 1 if diff > 0 else -1
+            if diff > 0:
+                for i in range(diff):
+                    counts[i % k] += 1
+            elif diff < 0:
+                remaining = -diff
+                idx = 0
+                while remaining > 0 and any(c > 0 for c in counts):
+                    if counts[idx % k] > 0:
+                        counts[idx % k] -= 1
+                        remaining -= 1
+                    idx += 1
             self.log_debug(
                 f"Allocated {total_count} samples using 'proportional' strategy "
                 f"(weights={weights}) -> {counts}"
@@ -445,12 +453,13 @@ class HeterogeneousCoordinatesDataModule(CoordinatesDataModule):
         key_max_dims = key_max_dims or {k: 1 for k in all_label_names}
         aligned: Dict[str, torch.Tensor] = {}
 
+        target_dtype = torch.get_default_dtype()
         if isinstance(raw_labels, dict):
             for k in all_label_names:
                 w = max(1, int(key_max_dims.get(k, 1)))
-                padded = torch.zeros((n_frames, w), dtype=TENSOR_PRECISION)
+                padded = torch.zeros((n_frames, w), dtype=target_dtype)
                 if k in raw_labels and n_frames > 0:
-                    src = torch.as_tensor(raw_labels[k], dtype=TENSOR_PRECISION).reshape(
+                    src = torch.as_tensor(raw_labels[k], dtype=target_dtype).reshape(
                         n_frames, -1
                     )
                     c = min(src.shape[1], w)
@@ -469,7 +478,7 @@ class HeterogeneousCoordinatesDataModule(CoordinatesDataModule):
             has_raw = raw_labels is not None and len(raw_labels) > 0
             for k in all_label_names:
                 w = max(1, int(key_max_dims.get(k, 1)))
-                padded = torch.zeros((n_frames, w), dtype=TENSOR_PRECISION)
+                padded = torch.zeros((n_frames, w), dtype=target_dtype)
                 if has_raw and k in dr_lnames:
                     col_idx = dr_lnames.index(k)
                     for f_idx in range(min(n_frames, len(raw_labels))):
@@ -479,7 +488,7 @@ class HeterogeneousCoordinatesDataModule(CoordinatesDataModule):
                 aligned[k] = padded
 
         aligned["species_id"] = torch.full(
-            (n_frames, 1), species_id, dtype=TENSOR_PRECISION
+            (n_frames, 1), species_id, dtype=target_dtype
         )
         return aligned
 
@@ -539,7 +548,7 @@ class HeterogeneousCoordinatesDataModule(CoordinatesDataModule):
                     ):
                         w = labels_per_dr[i][split_idx][k].shape[1]
                         break
-                combined_lbls[k] = torch.zeros((0, w), dtype=TENSOR_PRECISION)
+                combined_lbls[k] = torch.zeros((0, w), dtype=torch.get_default_dtype())
 
         if not self.sequential and len(combined_structs) > 0:
             perm = np.random.permutation(len(combined_structs))
@@ -596,7 +605,8 @@ class HeterogeneousCoordinatesDataModule(CoordinatesDataModule):
             sname = self.species_names[i]
             for s_split in trajs_i:
                 for struct in s_split:
-                    struct.info["bonds"] = dr_bonds
+                    if "bonds" not in struct.info or struct.info["bonds"] is None:
+                        struct.info["bonds"] = dr_bonds
                     struct.info["species_id"] = sid
                     struct.info["species_name"] = sname
 

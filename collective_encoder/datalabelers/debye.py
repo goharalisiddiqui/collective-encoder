@@ -1,8 +1,8 @@
-from typing import Optional, Dict, List, Union, Optional
+from typing import Dict, List, Optional, Union
 
+import MDAnalysis as mda
 import numpy as np
 from ase.data import atomic_numbers
-import MDAnalysis as mda
 
 from .base import BaseLabeler
 from .mda import MDALabeler
@@ -80,10 +80,12 @@ class DebyeStructureFactorLabeler(MDALabeler):
 
         for idx, atom in enumerate(self.atoms):
             try:
-                elem = (atom.element or atom.name or "").upper().strip()
+                elem_raw = (atom.element or atom.name or "").strip()
             except Exception as e:
                 self.log_warn(f"Could not identify element of the atom at index {idx}: {e}")
-                elem = ""
+                elem_raw = ""
+            elem_upper = elem_raw.upper()
+            elem_title = elem_raw.capitalize()
             try:
                 name = (atom.name or "").upper().strip()
             except Exception as e:
@@ -92,10 +94,19 @@ class DebyeStructureFactorLabeler(MDALabeler):
 
             if name in custom_weights:
                 w = float(custom_weights[name])
-            elif elem in custom_weights:
-                w = float(custom_weights[elem])
+            elif elem_upper in custom_weights:
+                w = float(custom_weights[elem_upper])
+            elif elem_title in custom_weights:
+                w = float(custom_weights[elem_title])
+            elif elem_title in atomic_numbers:
+                w = float(atomic_numbers[elem_title])
             else:
-                w = atomic_numbers.get(elem, 1.0)
+                self.log_warn(
+                    f"Unknown element '{elem_raw}' at atom index {idx}; "
+                    f"defaulting scattering weight to 1.0.",
+                    once=True,
+                )
+                w = 1.0
             self.b_weights[idx] = w
 
         # Precompute pair product b_j * b_k for all j < k

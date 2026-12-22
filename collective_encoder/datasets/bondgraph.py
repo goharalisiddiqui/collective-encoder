@@ -1,51 +1,45 @@
 import os
 from multiprocessing import Pool
-from typing import Any, List, Tuple, Dict, Optional, Union
-import math
+from typing import Any, Dict, List, Optional, Tuple, Union
 
-import numpy as np
 import ase
-
+import numpy as np
 import torch
+from gslibs.utils.filesystem import create_rundir
 from torch_geometric.data import Data, Dataset
 from torch_geometric.loader import DataLoader as GeoDataLoader
 from tqdm import tqdm
 
-from collective_encoder.datasets.base_graph import BaseGraphDataset
-from collective_encoder import TENSOR_PRECISION
 from collective_encoder.datareaders.base import BaseDataReader
+from collective_encoder.datasets.base_graph import BaseGraphDataset
 
-from .utils.bondgraph import (assemble_bonds, bond_node_features, 
-                              angle_and_torsion_edges,
-                              build_template_graph)
+from .utils.bondgraph import (
+    angle_and_torsion_edges,
+    assemble_bonds,
+    build_template_graph,
+    compute_bondgraph_fast,
+)
 
-from gslibs.utils.filesystem import create_rundir
 
-
-def _compute_graph(structure: ase.Atoms, bond_indices: List[Tuple[int, int]]) -> Data:
+def _compute_graph(
+    structure: ase.Atoms,
+    bond_indices: List[Tuple[int, int]],
+    dtype: Optional[torch.dtype] = None,
+) -> Data:
     """Standalone graph computation from an ASE Atoms object and bond index list.
     Separated from the class so it can be called from worker processes without pickling self.
     """
     struct_bonds = structure.info.get("bonds", bond_indices)
-    struct_bonds = [tuple(map(int, b)) for b in struct_bonds]
-    bonds = assemble_bonds(structure, struct_bonds)
-    x = bond_node_features(structure, bonds)
-    edge_index, edge_attr, _, angle_atoms, torsion_atoms = angle_and_torsion_edges(structure, bonds)
-    positions = torch.tensor(structure.get_positions(), dtype=TENSOR_PRECISION)
-    data = Data(
-        x=x,
-        edge_index=edge_index,
-        edge_attr=edge_attr,
+    target_dtype = dtype if dtype is not None else torch.get_default_dtype()
+    return compute_bondgraph_fast(
+        structure, struct_bonds, dtype=target_dtype
     )
-    if "species_id" in structure.info:
-        data.species_id = torch.tensor([int(structure.info["species_id"])], dtype=torch.long)
-    return data
 
 
 def _attach_graph_label(
     graph: Data,
     label: Any,
-    dtype: torch.dtype = TENSOR_PRECISION,
+    dtype: Optional[torch.dtype] = None,
     prefix: str = "y",
 ) -> Data:
     """
@@ -57,12 +51,15 @@ def _attach_graph_label(
     """
     if label is None:
         return graph
+    target_dtype = dtype if dtype is not None else torch.get_default_dtype()
     if isinstance(label, dict):
         for k, v in label.items():
             attr_name = k if k.startswith(f"{prefix}_") else f"{prefix}_{k}"
-            graph[attr_name] = torch.as_tensor(v, dtype=dtype).reshape(1, -1).clone()
+            graph[attr_name] = (
+                torch.as_tensor(v, dtype=target_dtype).reshape(1, -1).clone()
+            )
     else:
-        graph[prefix] = torch.as_tensor(label, dtype=dtype).clone()
+        graph[prefix] = torch.as_tensor(label, dtype=target_dtype).clone()
     return graph
 
 
@@ -70,7 +67,11 @@ def _compute_graph_worker(args):
     """Worker: computes and saves graphs for a chunk of (global_idx, structure, label) items.
     Takes a single packed tuple so it is compatible with pool.imap.
     """
-    worker_id, items, bond_indices, graphs_dir, verbose = args
+    if len(args) == 6:
+        worker_id, items, bond_indices, graphs_dir, verbose, dtype = args
+    else:
+        worker_id, items, bond_indices, graphs_dir, verbose = args
+        dtype = torch.get_default_dtype()
 
     for global_idx, structure, label in tqdm(items,
                                              position=worker_id,
@@ -78,13 +79,13 @@ def _compute_graph_worker(args):
                                              leave=False,
                                              disable=not verbose,
                                              dynamic_ncols=True):
-        graph = _compute_graph(structure, bond_indices)
+        graph = _compute_graph(structure, bond_indices, dtype=dtype)
         if label is not None:
-            _attach_graph_label(graph, label, TENSOR_PRECISION)
+            _attach_graph_label(graph, label, dtype)
         torch.save(graph, os.path.join(graphs_dir, f"graph_{global_idx}.pt"))
 
 
-class BondGraphDataset(BaseGraphDataset, Dataset):
+class BondGraphDataset(BaseGraphDataset):
     """
     Graph dataset where nodes are bonds and edges connect bonds via angles or torsions.
 
@@ -117,10 +118,10 @@ class BondGraphDataset(BaseGraphDataset, Dataset):
     _REQUIRED_ARGS = [
         "bond_indices"
     ]
-    
+
     @classmethod
-    def _prepare_dataset(cls, 
-                         dataset_args: Dict[str, Union[float, int, str]], 
+    def _prepare_dataset(cls,
+                         dataset_args: Dict[str, Union[float, int, str]],
                          datareader: BaseDataReader) \
         -> Tuple[type, Dict[str, Union[float, int, str]], type]:
         return cls, {**dataset_args, "bond_indices": datareader.get_bonds()}, GeoDataLoader
@@ -134,11 +135,11 @@ class BondGraphDataset(BaseGraphDataset, Dataset):
         ):
         BaseGraphDataset.__init__(self, args=args, **kwargs)
         Dataset.__init__(self)
-        
+
         self.structures = structures
         self.labels = self._validate_and_prepare_labels(labels, len(structures))
         self.tag = kwargs.get("tag", None)
-        
+
         if self.bond_indices is None or len(self.bond_indices) == 0:
             self.raise_error("bond_indices cannot be empty.")
 
@@ -181,9 +182,9 @@ class BondGraphDataset(BaseGraphDataset, Dataset):
         self.log_debug(f"Bond set (atom index pairs): {self.bond_indices}")
         self.log_debug(f"Angle set (unique atom index triplets): {unique_angles}")
         self.log_debug(f"Torsion set (unique atom index quartets): {unique_torsions}")
-    
+
         self._post_init()
-    
+
     def _validate_and_prepare_labels(
         self,
         labels: Optional[Union[Dict[str, Any], List[Any], np.ndarray, torch.Tensor]],
@@ -282,7 +283,7 @@ class BondGraphDataset(BaseGraphDataset, Dataset):
                         s_angles,
                         s_torsions,
                     )
-    
+
     def _precompute_graphs(self):
         precomputed_graphs_dir = os.path.join(self.run_dir, f"precomputed_graphs_{self.tag}")
         if self.tag is not None and not os.path.exists(precomputed_graphs_dir):
@@ -307,7 +308,7 @@ class BondGraphDataset(BaseGraphDataset, Dataset):
             chunks = [c for c in chunks if c]
 
             args = [
-                (i, chunk, self.bond_indices, precomputed_graphs_dir, self.verbose)
+                (i, chunk, self.bond_indices, precomputed_graphs_dir, self.verbose, self.dtype)
                 for i, chunk in enumerate(chunks)
             ]
 
@@ -354,7 +355,7 @@ class BondGraphDataset(BaseGraphDataset, Dataset):
         """
         return dict(getattr(self, "species_label_indices", {}))
 
-    def get_template_graph(self, 
+    def get_template_graph(self,
                            k: int = 3,
                            residue_names: Optional[List[str]] = None,
                            atom_names: Optional[List[str]] = None,
@@ -386,9 +387,9 @@ class BondGraphDataset(BaseGraphDataset, Dataset):
             atomic_numbers = self.structures[0].get_atomic_numbers()
             bond_indices = self.bond_indices
         return build_template_graph(atomic_numbers,
-                                    bond_indices, 
-                                    k=k, 
-                                    residue_names=residue_names, 
+                                    bond_indices,
+                                    k=k,
+                                    residue_names=residue_names,
                                     atom_names=atom_names,
                                     dtype=self.dtype)
 

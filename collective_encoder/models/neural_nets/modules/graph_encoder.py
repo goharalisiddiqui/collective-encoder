@@ -1,16 +1,18 @@
 import torch
-from torch import nn, Tensor
-from torch_geometric.nn import Set2Set, MetaLayer
+from torch import Tensor, nn
+from torch_geometric.nn import MetaLayer, Set2Set
+
+from collective_encoder import TENSOR_PRECISION
 
 from .mp_modules import (
-    ScalarFeatureEmbedding,
     AttentionMP,
     EdgeModel,
+    ScalarFeatureEmbedding,
     apply_norm,
     build_activation,
     build_norm_layer,
 )
-from collective_encoder import TENSOR_PRECISION
+
 
 class BondGraphEncoder(nn.Module):
     """Bond-based message passing GNN encoder with multi-head attention and Set2Set pooling.
@@ -253,7 +255,8 @@ class BondGraphEncoder(nn.Module):
         x, edge_index, edge_attr = data.x, data.edge_index, getattr(data, 'edge_attr', None)
         if edge_attr is None:
             # create zero edge features if missing
-            edge_attr = torch.zeros(edge_index.size(1), self.edge_dim, device=x.device, dtype=x.dtype)
+            in_edge_dim = getattr(self.edge_embed, 'in_dim', self.edge_dim)
+            edge_attr = torch.zeros(edge_index.size(1), in_edge_dim, device=x.device, dtype=x.dtype)
         batch = getattr(data, 'batch', None)
         if batch is None:
             batch = x.new_zeros(x.size(0), dtype=torch.long)

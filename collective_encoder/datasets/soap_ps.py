@@ -1,13 +1,13 @@
-from typing import List, Optional, Dict, Tuple, Union
 import warnings
+from typing import Dict, List, Optional, Tuple, Union
 
 import ase
-
 import torch
-from torch.utils.data import Dataset, DataLoader
+from torch.utils.data import DataLoader, Dataset
+
+from collective_encoder.datareaders.base import BaseDataReader
 
 from .base import BaseDataset
-from collective_encoder.datareaders.base import BaseDataReader
 from .utils.soap import soap_modifications
 
 
@@ -36,7 +36,7 @@ class SoapPowerSpectrumDataset(Dataset, BaseDataset):
     kwargs : dict
         Additional keyword arguments.
     """
-    
+
     _IDENTIFIER = "SOAP_POWER_SPECTRUM"
     _REQUIRED_ARGS = ['selected_atoms', 'cutoff']
     _OPTIONAL_ARGS = {
@@ -46,10 +46,10 @@ class SoapPowerSpectrumDataset(Dataset, BaseDataset):
         'n_radial': 4,
         'excluded_types': [1],  # Exclude hydrogen by default
     }
-    
+
     @classmethod
-    def _prepare_dataset(cls, 
-                         dataset_args: Dict[str, Union[float, int, str]], 
+    def _prepare_dataset(cls,
+                         dataset_args: Dict[str, Union[float, int, str]],
                          datareader: BaseDataReader) \
         -> Tuple[type, Dict[str, Union[float, int, str]], type]:
         """
@@ -68,11 +68,13 @@ class SoapPowerSpectrumDataset(Dataset, BaseDataset):
         self,
         structures: List[ase.Atoms],
         labels: List[float],
+        args: Dict[str, Union[float, int, str]] = None,
         dataset_args: Dict[str, Union[float, int, str]] = None,
         **kwargs,
     ):
         Dataset.__init__(self)
-        BaseDataset.__init__(self, dataset_args=dataset_args, **kwargs)
+        resolved_args = args if args is not None else dataset_args
+        BaseDataset.__init__(self, args=resolved_args, **kwargs)
         if any([atom >= len(structures[0]) for atom in self.selected_atoms]):
             raise ValueError(f"Selected atom indices {self.selected_atoms} "
                              f"are out of bounds for structure with "
@@ -94,7 +96,13 @@ class SoapPowerSpectrumDataset(Dataset, BaseDataset):
             }
         )
         self.at_types = structures[0].get_atomic_numbers()
-        self.included_types = list(set(self.at_types) - set(self.excluded_types))
+        self.included_types = sorted(set(int(t) for t in self.at_types) - set(self.excluded_types))
+        pair_types = [
+            [z1, z2]
+            for i, z1 in enumerate(self.included_types)
+            for z2 in self.included_types[i:]
+        ]
+        pair_types_tensor = torch.tensor(pair_types, dtype=torch.long).reshape(-1, 2)
 
 
         # Precompute all the systems
@@ -111,7 +119,7 @@ class SoapPowerSpectrumDataset(Dataset, BaseDataset):
         descriptors = descriptors.keys_to_samples("center_type")
 
         # We want to return a tensor of shape (n_structures, n_selected_atoms, *descriptor_dimensions)
-        
+
         atom_desc = []
         for atom in self.selected_atoms:
             desc_block = []
@@ -126,11 +134,8 @@ class SoapPowerSpectrumDataset(Dataset, BaseDataset):
                             sel_map,
                             axis="properties",
                             selection=mts.Labels(
-                                ["neighbor_1_type", "neighbor_2_type"], 
-                                torch.stack([
-                                    torch.tensor(self.included_types, dtype=torch.long),
-                                    torch.tensor(self.included_types, dtype=torch.long)
-                                ], dim=-1)
+                                ["neighbor_1_type", "neighbor_2_type"],
+                                pair_types_tensor,
                             ),
                         )
             for block in sel_map.blocks():
@@ -146,13 +151,13 @@ class SoapPowerSpectrumDataset(Dataset, BaseDataset):
 
         # flatten the last two dimensions
         # self.descriptors = self.descriptors.reshape(self.descriptors.shape[0], -1)
-        
+
         # sum the atoms dimension
         self.descriptors = self.descriptors.sum(dim=1)
-        
+
         self.num_inputs = self.descriptors.shape[-1]
         self.log_info(f"Each data point has input dimension {self.num_inputs}.")
-        
+
     def __len__(self):
         """
         Return the number of samples in the dataset.
@@ -179,7 +184,7 @@ class SoapPowerSpectrumDataset(Dataset, BaseDataset):
             Tuple of `(descriptors, labels)` as PyTorch tensors.
         """
         return self.descriptors[index], self.labels[index]
-    
+
     def get_data(self):
         """
         Get all descriptors and labels.
@@ -190,7 +195,7 @@ class SoapPowerSpectrumDataset(Dataset, BaseDataset):
             Tuple of (descriptors, labels).
         """
         return self.descriptors, self.labels
-    
+
     def get_norm_data(self):
         """
         Return array of data used to fit normalizers (scalers).
@@ -201,7 +206,7 @@ class SoapPowerSpectrumDataset(Dataset, BaseDataset):
             Data to be normalized.
         """
         return self.descriptors
-    
+
     def get_datapoint_shape(self):
         """
         Return the shape of a single data point's features.
@@ -222,7 +227,7 @@ class SoapPowerSpectrumDataset(Dataset, BaseDataset):
         MetatomicSoapPowerSpectrumDataset
             A dataset wrapper compatible with Metatomic pipelines.
         """
-        return MetatomicSoapPowerSpectrumDataset(self.spex, 
+        return MetatomicSoapPowerSpectrumDataset(self.spex,
                                                  self.selected_atoms,
                                                  included_types=self.included_types)
 
@@ -232,16 +237,12 @@ class SoapPowerSpectrumDataset(Dataset, BaseDataset):
 
 try:
     import featomic.torch
-    
-    import metatensor
     import metatensor.torch as mts
     from metatensor.torch import Labels
-
-    import metatomic.torch as mta
-    from metatomic.torch import System, ModelOutput
+    from metatomic.torch import ModelOutput, System
 
     class MetatomicSoapPowerSpectrumDataset(torch.nn.Module):
-        def __init__(self, spex, 
+        def __init__(self, spex,
                     selected_atoms: List[int],
                     included_types: List[int]
                     ):
@@ -273,7 +274,7 @@ try:
             outputs: Dict[str, ModelOutput],
             selected_atoms: Optional[Labels],
         ) -> torch.Tensor:
-            
+
             # FIXME: Cannot compile this as TorchScript
             # if selected_atoms is not None:
             #     # Check consistency
@@ -294,7 +295,7 @@ try:
                 )
             else:
                 selected_cores: mts.Labels = selected_atoms
-            
+
             # computes the spherical expansion
             spex = self.spex(
                 systems, selected_samples=selected_cores
@@ -320,15 +321,24 @@ try:
                                     "atom", torch.tensor([atom]).reshape(-1, 1)
                                 ),
                             )
+                n_types = self.included_types.shape[0]
+                pair_rows: List[torch.Tensor] = []
+                for i in range(n_types):
+                    for j in range(i, n_types):
+                        pair_rows.append(
+                            torch.stack([self.included_types[i], self.included_types[j]])
+                        )
+                pair_tensor = (
+                    torch.stack(pair_rows, dim=0)
+                    if len(pair_rows) > 0
+                    else torch.empty((0, 2), dtype=self.included_types.dtype, device=self.included_types.device)
+                )
                 sel_map = mts.slice(
                                 sel_map,
                                 axis="properties",
                                 selection=mts.Labels(
-                                    ["neighbor_1_type", "neighbor_2_type"], 
-                                    torch.stack([
-                                        self.included_types,
-                                        self.included_types
-                                    ], dim=-1)
+                                    ["neighbor_1_type", "neighbor_2_type"],
+                                    pair_tensor,
                                 ),
                             )
                 for block in sel_map.blocks():

@@ -1,7 +1,9 @@
-from typing import List, Dict, Any, Union, Tuple
+from typing import Any, Dict, List
+
 import einops
 import numpy as np
 import torch
+
 from collective_encoder.datareaders.processors.base import BaseDataProcessor
 from collective_encoder.datasets.base import BaseDataset
 
@@ -42,7 +44,7 @@ def _chunk(x, chunk_length, name):
                 f"Error rearranging {name} with shape {tuple(x.shape)} "
                 f"and chunk_length {chunk_length}: {e}"
             ) from e
-    elif isinstance(x, list):   
+    elif isinstance(x, list):
         return [x[i:i + chunk_length] for i in range(0, len(x), chunk_length)]
     elif isinstance(x, dict):
         return {k: _chunk(v, chunk_length, f"{name}[{k}]") for k, v in x.items()}
@@ -142,15 +144,15 @@ class ChunkProcessor(BaseDataProcessor):
     """
     Turn a sequence of start indices into consecutive frame ranges of length `chunk_length`.
     """
-    
+
     _IDENTIFIER = "CHUNK"
     _REQUIRED_ARGS = [
         'chunk_length',
     ]
     _COMPATIBLE_DATASETS = ["TIMESERIES", "ATOMISTIC_DARTS"]
-    
-    def get_dataset_wrapper(self, 
-        dataset_cls: BaseDataset, 
+
+    def get_dataset_wrapper(self,
+        dataset_cls: BaseDataset,
         dataset_args: Dict[str, Any]
         ) -> BaseDataset:
         """
@@ -163,6 +165,13 @@ class ChunkProcessor(BaseDataProcessor):
                 f"Compatible datasets: {self._COMPATIBLE_DATASETS}"
             )
         return make_chunked_cls(dataset_cls, self.chunk_length)
+
+    def adjust_total_datapoints(self, total: int) -> int:
+        """
+        Return the maximum number of valid chunk start indices in a trajectory
+        of ``total`` frames.
+        """
+        return max(0, int(total) - int(self.chunk_length) + 1)
 
     def prepare_seq(self, seq: List[int]) -> List[int]:
         """

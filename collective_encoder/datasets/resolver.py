@@ -1,4 +1,5 @@
 from typing import Dict
+
 from collective_encoder.common.registry import get_module
 
 # ---------------------------------------------------------------------------
@@ -33,5 +34,5 @@ def get_dataset_cls_dl(dataset_type: str, dataset_args: Dict, datareader):
         If `dataset_type` is not found in the registry.
     """
     dataset_cls = get_module("datasets", dataset_type)
-    
+
     return dataset_cls._prepare_dataset(dataset_args, datareader)

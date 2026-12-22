@@ -1,8 +1,7 @@
 """Search space parser for Optuna hyperparameter studies."""
 
-import itertools
-import math
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List
+
 import optuna
 
 
@@ -49,6 +48,8 @@ class SearchSpace:
                     continue
                 if param_type in ("int", "integer") and "step" in spec:
                     continue
+                if param_type in ("float", "real") and "values" in spec:
+                    continue
                 return False
             # Fixed value is compatible
         return True
@@ -84,8 +85,7 @@ class SearchSpace:
                     grid[param_name] = list(spec["values"])
                 else:
                     raise ValueError(f"Parameter '{param_name}' with spec {spec} cannot be converted to a discrete grid.")
-            else:
-                grid[param_name] = [spec]
+            # Fixed scalar constants are not suggested via trial.suggest_* so omit from GridSampler grid
         return grid
 
     def total_combinations(self) -> int:
@@ -154,13 +154,20 @@ class SearchSpace:
                 )
 
             elif param_type in ("float", "real"):
-                low = float(spec["low"])
-                high = float(spec["high"])
-                step = float(spec["step"]) if "step" in spec else None
-                log = bool(spec.get("log", False))
-                samples[param_name] = trial.suggest_float(
-                    param_name, low=low, high=high, step=step, log=log
-                )
+                if "values" in spec:
+                    samples[param_name] = float(
+                        trial.suggest_categorical(
+                            param_name, [float(v) for v in spec["values"]]
+                        )
+                    )
+                else:
+                    low = float(spec["low"])
+                    high = float(spec["high"])
+                    step = float(spec["step"]) if "step" in spec else None
+                    log = bool(spec.get("log", False))
+                    samples[param_name] = trial.suggest_float(
+                        param_name, low=low, high=high, step=step, log=log
+                    )
 
             elif param_type == "loguniform":
                 low = float(spec["low"])

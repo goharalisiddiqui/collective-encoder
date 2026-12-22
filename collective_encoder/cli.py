@@ -88,7 +88,9 @@ def _run_optuna(args: argparse.Namespace) -> None:
     args : argparse.Namespace
         Parsed command-line arguments.
     """
-    from collective_encoder.hyperparameter_optimization.runner import main as optuna_main
+    from collective_encoder.hyperparameter_optimization.runner import (
+        main as optuna_main,
+    )
     original_argv = sys.argv.copy()
     try:
         cmd = ['collective-encoder-optuna', '--config', args.config]
@@ -153,7 +155,9 @@ def main_optuna() -> None:
     """
     Entry point for the collective-encoder-optuna command.
     """
-    from collective_encoder.hyperparameter_optimization.runner import main as optuna_main
+    from collective_encoder.hyperparameter_optimization.runner import (
+        main as optuna_main,
+    )
     optuna_main()
 
 
@@ -174,7 +178,7 @@ def main() -> None:
     prepare_parser = subparsers.add_parser('prepare', help='Prepare data module')
     _add_common_args(prepare_parser)
     prepare_parser.set_defaults(func=_run_prepare_dmod)
-    
+
     test_parser = subparsers.add_parser('test', help='Test a model')
     _add_common_args(test_parser)
     test_parser.set_defaults(func=_run_test)

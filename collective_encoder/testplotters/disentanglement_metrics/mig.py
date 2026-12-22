@@ -1,10 +1,11 @@
 import os
-from typing import Dict, List, Tuple, Union, Optional, Any
+from typing import Dict, List
 
 import numpy as np
-import matplotlib.pyplot as plt
 
-from collective_encoder.testplotters.disentanglement_metrics.base import BaseDisentanglementMetric
+from collective_encoder.testplotters.disentanglement_metrics.base import (
+    BaseDisentanglementMetric,
+)
 
 
 class DisentanglementMIGMetric(BaseDisentanglementMetric):
@@ -52,8 +53,8 @@ class DisentanglementMIGMetric(BaseDisentanglementMetric):
         conf_level = float(getattr(self, "confidence_interval", 0.95))
         subsample_ratio = float(getattr(self, "subsample_ratio", 0.8))
 
-        rng = np.random.default_rng()
-        subsample_size = max(10, int(num_samples * subsample_ratio))
+        rng = np.random.default_rng(getattr(self, "random_seed", None))
+        subsample_size = min(num_samples, max(2, int(num_samples * subsample_ratio)))
 
         all_mig_scores = []
         all_mi_matrices = []

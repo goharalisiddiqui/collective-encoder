@@ -1,34 +1,38 @@
-import importlib
+"""Deprecated processor resolver delegating to the central plugin registry."""
 
-_PROCESSOR_REGISTRY = {
-    "Chunk": ("collective_encoder.datareaders.processors.chunk", "ChunkProcessor"),
-    "CoarseGrain": ("collective_encoder.datareaders.processors.coarse_grain", "CoarseGrainProcessor"),
-    "Filter": ("collective_encoder.datareaders.processors.filter", "FilterProcessor"),
+import warnings
+
+from collective_encoder.common.registry import get_module
+
+_LEGACY_ALIASES = {
+    "Chunk": "CHUNK",
+    "CoarseGrain": "COARSE_GRAIN",
+    "Filter": "FILTER",
 }
+
 
 def get_processor(processor_type: str):
     """
-    Return the processor class mapped to a given string identifier.
+    Return the processor class mapped to ``processor_type`` via the central registry.
 
     Parameters
     ----------
     processor_type : str
-        The registered string identifier for the target processor.
+        Registered processor identifier (canonical uppercase or legacy PascalCase).
 
     Returns
     -------
     type
-        The corresponding processor class.
-
-    Raises
-    ------
-    ValueError
-        If `processor_type` is not found in the registry.
+        The corresponding ``BaseDataProcessor`` subclass.
     """
-    if processor_type not in _PROCESSOR_REGISTRY:
-        raise ValueError(
-            f"Unknown processor type: '{processor_type}'. "
-            f"Available: {sorted(_PROCESSOR_REGISTRY)}"
-        )
-    module_path, class_name = _PROCESSOR_REGISTRY[processor_type]
-    return getattr(importlib.import_module(module_path), class_name)
+    warnings.warn(
+        "collective_encoder.datareaders.processors.resolver.get_processor is "
+        "deprecated; use collective_encoder.common.registry.get_module('dataprocessors', name).",
+        DeprecationWarning,
+        stacklevel=2,
+    )
+    resolved = _LEGACY_ALIASES.get(processor_type, processor_type)
+    try:
+        return get_module("dataprocessors", resolved)
+    except KeyError as exc:
+        raise ValueError(f"Unknown processor type: '{processor_type}'.") from exc

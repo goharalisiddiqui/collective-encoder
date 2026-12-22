@@ -88,7 +88,7 @@ class ColvarDataset(Dataset, BaseDataset):
     def get_data(self):
         return (
             np.array([d.detach().cpu().numpy() for d in self.data]),
-            np.array([l.detach().cpu().numpy() for l in self.labels]),
+            np.array([lbl.detach().cpu().numpy() for lbl in self.labels]),
         )
 
     def get_norm_data(self) -> np.ndarray:

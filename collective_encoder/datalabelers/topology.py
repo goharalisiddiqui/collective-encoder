@@ -71,12 +71,10 @@ class TopologyLabeler(MDALabeler):
         Extract internal bond index pairs remapped to ``0 .. self.mol.n_atoms - 1``.
         """
         raw_bonds = self.mol.get_connections("bonds", outside=False).indices
-        remapped: List[Tuple[int, int]] = []
-        mol_indices = self.mol.atoms.indices
-        for b0, b1 in raw_bonds:
-            i0 = int(np.where(mol_indices == b0)[0][0])
-            i1 = int(np.where(mol_indices == b1)[0][0])
-            remapped.append((i0, i1))
+        index_map = {int(idx): pos for pos, idx in enumerate(self.mol.atoms.indices)}
+        remapped: List[Tuple[int, int]] = [
+            (index_map[int(b0)], index_map[int(b1)]) for b0, b1 in raw_bonds
+        ]
         return remapped
 
     def get_label_names(self) -> List[str]:

@@ -1,13 +1,18 @@
-import os
-from typing import Dict, Any, List, Tuple
+from typing import Any, Dict, List, Tuple
 
 import ase
 import matplotlib
+
 matplotlib.use("Agg")
 import MDAnalysis as mda
 import numpy as np
 import pandas as pd
 import pytest
+import torch
+
+from collective_encoder import TENSOR_PRECISION
+
+torch.set_default_dtype(TENSOR_PRECISION)
 
 
 @pytest.fixture

@@ -1,14 +1,14 @@
 from abc import ABC, abstractmethod
-from typing import Dict, List, Any, Optional
+from typing import Any, Dict, List, Optional
 
+import gslibs.validation as gsv
 import numpy as np
-from sklearn.preprocessing import StandardScaler, MinMaxScaler
-import torch
-from torch.utils.data import ConcatDataset
 import pytorch_lightning as pl
+import torch
+from sklearn.preprocessing import MinMaxScaler, StandardScaler
+from torch.utils.data import ConcatDataset
 
 from collective_encoder.common.module import CEModule
-import gslibs.validation as gsv
 
 
 class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
@@ -59,6 +59,7 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
         'norm_type': 'standard',
         'num_workers': 1,
         'persistent_workers': True,
+        'drop_last': True,
         "data_analysers": None,
     }
 
@@ -154,7 +155,7 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
         ``label_list``, and ``dl_cls``.
         """
         raise NotImplementedError("Subclasses must implement _create_datasets")
-    
+
     def ext_analyse_data(
         self,
         data_analysers: List[Dict[str, Any]],
@@ -181,9 +182,9 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
         if self.data_analysers is None:
             return
         self._call_analysers(self.data_analysers, metargs=self.get_run_args())
-    
-    def _call_analysers(self, 
-                        data_analysers: List[Dict[str, Any]], 
+
+    def _call_analysers(self,
+                        data_analysers: List[Dict[str, Any]],
                         metargs: Dict[str, Any]):
         """
         Instantiate and execute registered data analysers across non-empty splits.
@@ -206,7 +207,7 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
             analyser_cls = get_module("dataanalysers", analyser_type)
             analyser_args['datamodule_args'] = self.get_args()
             analyser_args['datamodule_labels_list'] = self.get_label_names()
-            analyser = analyser_cls(args=analyser_args, 
+            analyser = analyser_cls(args=analyser_args,
                                     **metargs)
             if self.train_data is not None and len(self.train_data) > 0:
                 analyser.write_data(self.train_data, label="train")
@@ -277,7 +278,7 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
             New training batch size.
         """
         self.set_batch_sizes({'batch_size': batch_size})
-    
+
     def set_val_batch_size(self, val_batch_size: int):
         """
         Set the batch size for validation.
@@ -288,7 +289,7 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
             New validation batch size.
         """
         self.set_batch_sizes({'val_batch_size': val_batch_size})
-    
+
     def set_test_batch_size(self, test_batch_size: int):
         """
         Set the batch size for testing.
@@ -299,7 +300,7 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
             New test batch size.
         """
         self.set_batch_sizes({'test_batch_size': test_batch_size})
-    
+
     def set_predict_batch_size(self, predict_batch_size: int):
         """
         Set the batch size for prediction.
@@ -332,12 +333,19 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
         else:
             raise ValueError(f"Normalization type {self.norm_type} not supported")
 
-        # Collect normalization data from all available datasets
-        parts = [self.train_data.get_norm_data()]
-        if self.val_data:
-            parts.append(self.val_data.get_norm_data())
-        if self.test_data:
-            parts.append(self.test_data.get_norm_data())
+        # Fit target scaler strictly on training data to avoid val/test leakage.
+        # Fall back to the first available non-empty split only when train_data is empty
+        # (e.g., prediction-only datamodules with train_size=0).
+        parts = []
+        if self.train_data is not None and len(self.train_data) > 0:
+            parts.append(self.train_data.get_norm_data())
+        else:
+            for fallback in (self.val_data, self.test_data, self.predict_data):
+                if fallback is not None and len(fallback) > 0:
+                    parts.append(fallback.get_norm_data())
+                    break
+        if not parts:
+            self.raise_error("No non-empty dataset split available to fit target scaler.")
         data_to_normalize = np.vstack(parts)
         data_to_normalize = data_to_normalize.reshape(data_to_normalize.shape[0], -1)  # Flatten if necessary
         self.target_scaler.fit(data_to_normalize)
@@ -370,6 +378,7 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
         batch_size,
         shuffle: bool = False,
         persistent_workers: Optional[bool] = None,
+        drop_last: Optional[bool] = None,
     ):
         """
         Create a DataLoader for the given dataset using ``self.dl_cls`` or PyTorch's default.
@@ -387,6 +396,9 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
             ``self.num_workers > 0``. When ``None``, defaults to
             ``self.persistent_workers`` (``True``). Always forced to ``False``
             when ``self.num_workers == 0``.
+        drop_last : bool, optional
+            Whether to drop the final incomplete batch. Defaults to ``False``
+            when ``None``.
 
         Returns
         -------
@@ -398,12 +410,13 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
             if persistent_workers is None
             else bool(persistent_workers)
         ) and self.num_workers > 0
+        use_drop_last = False if drop_last is None else bool(drop_last)
         loader_cls = torch.utils.data.DataLoader if self.dl_cls is None else self.dl_cls
         return loader_cls(
             data,
             batch_size=batch_size,
             shuffle=shuffle,
-            drop_last=True,
+            drop_last=use_drop_last,
             num_workers=self.num_workers,
             pin_memory=torch.cuda.is_available(),
             persistent_workers=use_persistent,
@@ -418,7 +431,10 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
         torch.utils.data.DataLoader
             Shuffled DataLoader over ``self.train_data``.
         """
-        return self.get_dataloader(self.train_data, self.batch_size, shuffle=True)
+        use_drop_last = bool(getattr(self, "drop_last", True))
+        return self.get_dataloader(
+            self.train_data, self.batch_size, shuffle=True, drop_last=use_drop_last
+        )
 
     def val_dataloader(self):
         """
@@ -436,7 +452,9 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
         """
         if self.val_data is None or len(self.val_data) == 0:
             raise ValueError("Validation data is not available")
-        return self.get_dataloader(self.val_data, self.val_batch_size, shuffle=False)
+        return self.get_dataloader(
+            self.val_data, self.val_batch_size, shuffle=False, drop_last=False
+        )
 
     def test_dataloader(self):
         """
@@ -454,7 +472,9 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
         """
         if self.test_data is None or len(self.test_data) == 0:
             raise ValueError("Test data is not available")
-        return self.get_dataloader(self.test_data, self.test_batch_size, shuffle=False)
+        return self.get_dataloader(
+            self.test_data, self.test_batch_size, shuffle=False, drop_last=False
+        )
 
     def predict_dataloader(self):
         """
@@ -465,7 +485,9 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
         torch.utils.data.DataLoader
             Non-shuffled DataLoader over ``self.predict_data``.
         """
-        return self.get_dataloader(self.predict_data, len(self.predict_data), shuffle=False)
+        return self.get_dataloader(
+            self.predict_data, len(self.predict_data), shuffle=False, drop_last=False
+        )
 
     def full_dataloader(self):
         """
@@ -551,14 +573,17 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
 
     def get_scaler_var(self):
         """
-        Return the per-feature variance from the fitted target scaler.
+        Return the per-feature variance (or squared scale) from the fitted target scaler.
 
         Returns
         -------
         numpy.ndarray
-            Variance array ``target_scaler.var_``.
+            ``target_scaler.var_`` for ``'standard'`` scaling, or
+            ``target_scaler.data_range_ ** 2`` for ``'minmax'`` scaling.
         """
         self.fit_target_scaler()
+        if self.norm_type == 'minmax':
+            return self.target_scaler.data_range_ ** 2
         return self.target_scaler.var_
 
     def get_scaler_scale(self):
@@ -606,7 +631,7 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
         if self.test_data is not None:
             parts.append(self.test_data)
         return ConcatDataset(parts) if len(parts) > 1 else parts[0]
-    
+
     def get_any_dataset(self):
         """
         Return the first non-empty dataset split among train, val, test, and predict.
@@ -631,7 +656,7 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
             return self.predict_data
         else:
             self.raise_error("No datasets are available to return")
-    
+
     def get_train_dataset(self):
         """
         Return the training dataset.
@@ -642,7 +667,7 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
             The training dataset split.
         """
         return self.train_data
-    
+
     def get_val_dataset(self):
         """
         Return the validation dataset.
@@ -686,7 +711,7 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
             Number of DataLoader worker processes.
         """
         self.num_workers = num_workers
-    
+
     def get_label_names(self) -> List[str]:
         """
         Return the names of the label columns produced by the labeler.
@@ -756,7 +781,7 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
             raise ValueError(f"Datareader type {datareader_id} is not compatible "
                              f"with {type(self).__name__}, which supports "
                              f"{compatible_datareaders}")
-    
+
     def check_dataset_compatibility(self, dataset_id : str):
         """
         Check if the provided dataset type is compatible with this DataModule.
@@ -776,4 +801,3 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
             raise ValueError(f"Dataset type {dataset_id} is not compatible "
                              f"with {type(self).__name__}, which supports "
                              f"{compatible_datasets}")
-    

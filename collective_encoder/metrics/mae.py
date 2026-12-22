@@ -25,22 +25,22 @@ class CEMetricMAE(CEMetricBase):
     _OPTIONAL_ARGS = {
         'reduction': 'mean',
     }
-    
-    def __init__(self, 
-                args: Dict[str, Any] = None, 
+
+    def __init__(self,
+                args: Dict[str, Any] = None,
                 **kwargs) -> None:
         super().__init__(args, **kwargs)
 
-    def calculate(self, 
-                inp: torch.Tensor, 
-                latent: torch.Tensor, 
-                output: torch.Tensor, 
-                labels: torch.Tensor, 
+    def calculate(self,
+                inp: torch.Tensor,
+                latent: torch.Tensor,
+                output: torch.Tensor,
+                labels: torch.Tensor,
                 meta: Dict[str, torch.Tensor],
                 ) -> Tuple[torch.Tensor, Dict[str, torch.Tensor]]:
         """
         Compute the MAE metric.
-        
+
         Parameters
         ----------
         inp : torch.Tensor

@@ -10,9 +10,9 @@ All datamodules must inherit from `BaseDataModule` found in `base.py`.
 
 An abstract base class inheriting from both `CEModule` and `pytorch_lightning.LightningDataModule`.
 It provides:
-- Validation of split sizes (`train_size`, `validation_size`, `test_size`, `predict_size`) and batch sizes (`batch_size`, `val_batch_size`, `test_batch_size`, `predict_batch_size`).
+- Validation of split sizes (`train_size`, `validation_size`, `test_size`, `predict_size`), batch sizes (`batch_size`, `val_batch_size`, `test_batch_size`, `predict_batch_size`), and `drop_last` (configurable for `train_dataloader()`; always `False` for `val`/`test`/`predict`).
 - Compatibility checks against `_COMPATIBLE_DATAREADERS`, `_COMPATIBLE_DATASETS`, and `_COMPATIBLE_LABELERS`.
-- Target scaler fitting and inverse transformations (`StandardScaler` or `MinMaxScaler`).
+- Target scaler fitting on `train_data` only (with non-empty split fallback when `train_size == 0`) and inverse transformations (`StandardScaler` or `MinMaxScaler`).
 - Automatic execution of configured `data_analysers` on prepared splits.
 
 ## Registration & Resolution
@@ -31,4 +31,5 @@ DataModules are registered under the `"datamodules"` kind in [`__init__.py`](__i
 | Registry Key | Class | Description |
 | :--- | :--- | :--- |
 | `COORDINATES` (or `XTC`) | `CoordinatesDataModule` | Reads molecular trajectories (via `COMPRESSED_TRAJECTORY` or `MD17` readers), converts frames to `ase.Atoms`, and builds structural/graph datasets (`POSITIONS`, `DISTANCES`, `BONDGRAPH`, `SOAP`, etc.). |
+| `HETEROGENEOUS_COORDINATES` (or `HETROGENOUS_COORDINATES`, `HETERO_COORDINATES`, `HETRO_COORDINATES`, `MULTI_SPECIES`) | `HeterogeneousCoordinatesDataModule` | Multi-species molecular trajectory datamodule supporting balanced/proportional mixing across multiple datareaders with `species_id` tracking. |
 | `COLVAR` | `ColvarsDataModule` | Reads collective variable tabular data (via `PLUMED_OUTPUT`) and wraps it in a `COLVAR` dataset. |

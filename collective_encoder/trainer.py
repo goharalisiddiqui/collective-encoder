@@ -3,20 +3,20 @@ import logging
 import os
 import shutil
 from typing import Any, Dict, List, Optional
-import yaml
-
-_log = logging.getLogger(__name__)
 
 import numpy as np
-import torch
 import pytorch_lightning as pl
-from pytorch_lightning.loggers import WandbLogger
+import torch
+import yaml
 from pytorch_lightning.callbacks.lr_monitor import LearningRateMonitor
 from pytorch_lightning.callbacks.model_checkpoint import ModelCheckpoint
+from pytorch_lightning.loggers import WandbLogger
 
+import collective_encoder.ce_run_base as crb
 from collective_encoder.callbacks import EMACallback
 from collective_encoder.loggers import CSVPlotLogger
-import collective_encoder.ce_run_base as crb
+
+_log = logging.getLogger(__name__)
 
 _SETTINGS = {
     'module': 'trainer',
@@ -139,7 +139,7 @@ def run_training_experiment(
 ) -> Dict[str, Any]:
     """
     Run a training experiment using prepared config and metargs dictionaries.
-    
+
     Parameters
     ----------
     config : dict
@@ -156,6 +156,84 @@ def run_training_experiment(
     dict
         Dictionary containing experiment results and metrics (val_loss, best_checkpoint_path, run_dir, test_results).
     """
+    precision_name, pl_precision, model_dtype = crb.resolve_precision(
+        config.get('precision', 'fp64')
+    )
+    accumulate_grad_batches = crb.resolve_accumulate_grad_batches(
+        config.get('accumulate_grad_batches', 1)
+    )
+    prev_default_dtype = torch.get_default_dtype()
+    torch.set_default_dtype(model_dtype)
+    try:
+        return _run_training_experiment_with_precision(
+            config=config,
+            metargs=metargs,
+            precision_name=precision_name,
+            pl_precision=pl_precision,
+            model_dtype=model_dtype,
+            accumulate_grad_batches=accumulate_grad_batches,
+            trial=trial,
+            pruning_monitor=pruning_monitor,
+        )
+    finally:
+        torch.set_default_dtype(prev_default_dtype)
+
+
+def _run_training_experiment_with_precision(
+    config: Dict[str, Any],
+    metargs: Dict[str, Any],
+    precision_name: str,
+    pl_precision: str,
+    model_dtype: torch.dtype,
+    accumulate_grad_batches: Any,
+    trial: Optional[Any] = None,
+    pruning_monitor: str = 'val_loss',
+) -> Dict[str, Any]:
+    """
+    Execute the training experiment under the resolved precision and gradient
+    accumulation configuration.
+
+    Parameters
+    ----------
+    config : dict
+        Training configuration dictionary.
+    metargs : dict
+        Metadata dictionary containing ``run_dir``, ``verbose``, etc.
+    precision_name : str
+        Canonical precision label (``"fp64"``, ``"fp32"``, ``"bf16"``, or
+        ``"bf16-true"``).
+    pl_precision : str
+        PyTorch Lightning ``Trainer(precision=...)`` setting.
+    model_dtype : torch.dtype
+        Target floating-point dtype for model weights and buffers.
+    accumulate_grad_batches : int or dict
+        Validated gradient accumulation factor or schedule.
+    trial : optuna.Trial, optional
+        Optional Optuna trial object for pruning callback.
+    pruning_monitor : str, optional
+        Metric name to monitor for Optuna pruning (default ``'val_loss'``).
+
+    Returns
+    -------
+    dict
+        Experiment results dictionary.
+    """
+    if (
+        model_dtype == torch.float32
+        and torch.cuda.is_available()
+        and not config.get('nogpu', False)
+    ):
+        torch.set_float32_matmul_precision('high')
+
+    _log.info(
+        "Training precision: %s (lightning='%s', model_dtype=%s), "
+        "accumulate_grad_batches=%s",
+        precision_name,
+        pl_precision,
+        model_dtype,
+        accumulate_grad_batches,
+    )
+
     dm = crb.load_datamodule(config, metargs)
     model = crb.load_model(config, metargs, dm)
     run_dir = metargs['run_dir']
@@ -171,6 +249,9 @@ def run_training_experiment(
         _log.info("Pre-computing input normalization statistics from datamodule...")
         model.set_norm(dm)
 
+    if isinstance(model, pl.LightningModule):
+        model = model.to(dtype=model_dtype)
+
     test_results = {}
     best_val_loss = float('inf')
     best_checkpoint_path = ""
@@ -183,6 +264,8 @@ def run_training_experiment(
             "max_epochs": config.get('nepochs', 50),
             "log_every_n_steps": 1,
             "default_root_dir": run_dir,
+            "precision": pl_precision,
+            "accumulate_grad_batches": accumulate_grad_batches,
         }
         if config.get('gradient_clip', False):
             gc_args = config.get('gradient_clip_args', None) or {}
@@ -211,10 +294,11 @@ def run_training_experiment(
 
         # Early stopping
         if config.get('early_stopping', True):
+            es_args = config.get('early_stopping_args') or {}
             early_stop_callback = pl.callbacks.EarlyStopping(
                 monitor='val_loss',
-                patience=config.get('early_stopping_args', {}).get('patience', 100),
-                min_delta=config.get('early_stopping_args', {}).get('min_delta', 1e-8),
+                patience=es_args.get('patience', 100),
+                min_delta=es_args.get('min_delta', 1e-8),
                 verbose=True,
                 mode='min'
             )
@@ -306,14 +390,22 @@ def run_training_experiment(
 
     else:
         # Analytical non-gradient model (e.g. PCA, ICA)
-        _log.info(f"Fitting {model.__class__.__name__} analytically on training data...")
-        model.fit(datamodule=dm)
+        loaded_model = config.get('load_network', config.get('load_model', None)) is not None
+        skip_fit = loaded_model and int(config.get('nepochs', 1)) == 0
         ckpt_dir = os.path.join(run_dir, "checkpoints")
         os.makedirs(ckpt_dir, exist_ok=True)
         best_ckpt = os.path.join(ckpt_dir, "best.ckpt")
-        model.save_checkpoint(best_ckpt)
-        best_checkpoint_path = best_ckpt
-        _log.info(f"Fitted model saved at: {best_ckpt}")
+        if skip_fit:
+            _log.info(
+                f"Skipping analytical fit for loaded {model.__class__.__name__} "
+                f"(nepochs=0)."
+            )
+        else:
+            _log.info(f"Fitting {model.__class__.__name__} analytically on training data...")
+            model.fit(datamodule=dm)
+            model.save_checkpoint(best_ckpt)
+            best_checkpoint_path = best_ckpt
+            _log.info(f"Fitted model saved at: {best_ckpt}")
 
         ##################################
         # Testing the Model
@@ -338,42 +430,47 @@ def run_training_experiment(
     #####################################
     if config.get('save_metatomic', False):
         try:
-            from collective_encoder.mtomic.wrapper import MetatomicCV
             from metatomic.torch import (
                 AtomisticModel,
                 ModelCapabilities,
-                ModelMetadata,
-                ModelOutput,
-                System,
                 ModelEvaluationOptions,
+                ModelMetadata,
             )
-            from metatensor.torch import Labels
+
+            from collective_encoder.mtomic.wrapper import MetatomicCV
         except ImportError:
             raise ImportError("metatomic is not installed. Please install it with `pip install metatomic`")
 
-        dataprocessor = dm.get_dataset().get_metatomic_dataprocessor()
+        base_dataset = dm.get_any_dataset() if hasattr(dm, "get_any_dataset") else dm.get_dataset()
+        dataprocessor = base_dataset.get_metatomic_dataprocessor()
         metamodel = model.get_metatomic_model()
         metatomic_model = MetatomicCV(dataprocessor, metamodel)
+        meta_cfg = config.get('metatomic_metadata') or {}
         metadata = ModelMetadata(
-            name=config.get('metatomic_metadata', {}).get('name', 'unknown'),
-            description=config.get('metatomic_metadata', {}).get('description', 'unknown'),
-            authors=config.get('metatomic_metadata', {}).get('authors', []),
-            references=config.get('metatomic_metadata', {}).get('references', {}),
+            name=meta_cfg.get('name', 'unknown'),
+            description=meta_cfg.get('description', 'unknown'),
+            authors=meta_cfg.get('authors', []),
+            references=meta_cfg.get('references', {}),
         )
+        mta_dtype = "float32" if model_dtype == torch.float32 else "float64"
         capabilities = ModelCapabilities(
             outputs=metamodel.get_metatomic_outputs(),
             atomic_types=dataprocessor.get_atomic_types(),
             interaction_range=dataprocessor.get_interaction_range(),
             length_unit=dataprocessor.get_length_unit(),
             supported_devices=["cpu", "cuda"],
-            dtype="float64",
+            dtype=mta_dtype,
         )
         metatomic_module = AtomisticModel(
             module=metatomic_model.eval(),
             metadata=metadata,
             capabilities=capabilities,
         )
-        fake_systems = dm.get_dataset().get_fake_systems()
+        fake_systems = (
+            dm.get_fake_systems()
+            if hasattr(dm, "get_fake_systems")
+            else base_dataset.get_fake_systems()
+        )
         fake_options = ModelEvaluationOptions(
             length_unit=dataprocessor.get_length_unit(),
             outputs=metamodel.get_metatomic_outputs(),
@@ -382,7 +479,7 @@ def run_training_experiment(
         try:
             print("Running sanity check of the metatomic model...")
             with torch.no_grad():
-                output = metatomic_module(fake_systems, fake_options, False)
+                _ = metatomic_module(fake_systems, fake_options, False)
         except Exception as e:
             raise RuntimeError("metatomic model failed the sanity check: " + str(e))
 

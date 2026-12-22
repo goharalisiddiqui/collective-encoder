@@ -3,16 +3,15 @@ from typing import Any, Dict, List
 import torch
 from torch import nn
 
-from collective_encoder.models.neural_nets.base import CENetBase
-from .modules.automorphism_aligner import AutomorphismAligner
-from .modules.graph_encoder import BondGraphEncoder
-from .modules.graph_decoder import BondGraphDecoder
-
-from collective_encoder.losses.mse_dict import CELossMSEDict
 from collective_encoder.losses.latent import CELossLatent
+from collective_encoder.losses.mse_dict import CELossMSEDict
 from collective_encoder.metrics.mae_dict import CEMetricMAEDict
-
+from collective_encoder.models.neural_nets.base import CENetBase
 from collective_encoder.utils import check_dict_contains_keys
+
+from .modules.automorphism_aligner import AutomorphismAligner
+from .modules.graph_decoder import BondGraphDecoder
+from .modules.graph_encoder import BondGraphEncoder
 
 
 class BondGraphEncoderDecoder(CENetBase):
@@ -123,7 +122,7 @@ class BondGraphEncoderDecoder(CENetBase):
         args['encoder_args'].update(encoder_args)
         args['decoder_args'].update(decoder_args)
         return args
-    
+
     def __init__(
         self,
         args: Dict[str, Any] = None,
@@ -131,18 +130,18 @@ class BondGraphEncoderDecoder(CENetBase):
     ):
         self.save_hyperparameters()
         super().__init__(args=args, **kwargs)
-        
+
         # Some check
         assert len(self.out_labels) == 4, "out_labels must be a list of 4 strings"
         assert len(self.loss_weights) == 4, "loss_weights must be a list of 4 floats"
         check_dict_contains_keys(self.encoder_args, required_keys=['latent_dim'])
-        
+
         self.template_khop = self.decoder_args.get('template_khop', None)
         self.latent_dim = self.encoder_args['latent_dim']
 
         self._init_encoder()
         self._init_decoder()
-        
+
         uw_args = dict(self.uncertainty_weighting_args or {})
         encdec_loss = CELossMSEDict({
             'keys': self.out_labels,
@@ -223,7 +222,7 @@ class BondGraphEncoderDecoder(CENetBase):
     # ------------------------------------------------------------------
     # Encoder/Decoder initialization
     # ------------------------------------------------------------------
-    
+
     def _init_encoder(self) -> None:
         """
         Validate ``self.encoder_args`` and instantiate ``self.encoder_net``.
@@ -237,9 +236,9 @@ class BondGraphEncoderDecoder(CENetBase):
         KeyError
             If any required key is missing from ``self.encoder_args``.
         """
-        check_dict_contains_keys(self.encoder_args, 
-                                    required_keys=['node_feat', 
-                                                   'edge_feat', 
+        check_dict_contains_keys(self.encoder_args,
+                                    required_keys=['node_feat',
+                                                   'edge_feat',
                                                    'latent_dim'])
         self.encoder_net = BondGraphEncoder(**self.encoder_args)
 
@@ -262,8 +261,8 @@ class BondGraphEncoderDecoder(CENetBase):
         KeyError
             If any required key is missing from ``self.decoder_args``.
         """
-        check_dict_contains_keys(self.decoder_args, 
-                                    required_keys=['template_data', 
+        check_dict_contains_keys(self.decoder_args,
+                                    required_keys=['template_data',
                                                    'label_indices'])
         decoder_kwargs = {
             k: v for k, v in self.decoder_args.items() if k != 'template_khop'
@@ -631,18 +630,14 @@ class BondGraphEncoderDecoder(CENetBase):
         if self.loss_latent_weight > 0.0:
             loss = loss + self.loss_latent_weight * losses['latent']
         return loss
-    
+
 __all__ = ["BondGraphEncoderDecoder"]
 
 # ------------------------------------------------------------------
 # For backward compatibility with old checkpoints
 # ------------------------------------------------------------------
-BondGraphNetEncoderDecoder = BondGraphEncoderDecoder 
+BondGraphNetEncoderDecoder = BondGraphEncoderDecoder
 BondGraphNetEncoder = BondGraphEncoder
 BondGraphNetDecoder = BondGraphDecoder
-from .modules.mp_modules import (
-    ScalarFeatureEmbedding,
-    AttentionMP,
-)
 
 __all__.extend(["BondGraphNetEncoderDecoder", "BondGraphNetEncoder", "BondGraphNetDecoder"])

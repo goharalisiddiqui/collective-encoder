@@ -21,12 +21,12 @@ class CELossLatent(CELossBase):
         Additional keyword arguments.
     """
     _IDENTIFIER = "CELossLatent"
-    
-    def forward(self, 
-                inp: torch.Tensor, 
-                latent: torch.Tensor, 
-                output: torch.Tensor, 
-                labels: torch.Tensor, 
+
+    def forward(self,
+                inp: torch.Tensor,
+                latent: torch.Tensor,
+                output: torch.Tensor,
+                labels: torch.Tensor,
                 meta: Dict[str, torch.Tensor],
                 ) -> Tuple[torch.Tensor, Dict[str, torch.Tensor]]:
         """

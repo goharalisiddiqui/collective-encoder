@@ -1,14 +1,15 @@
 import os
-from typing import Dict, List, Tuple, Union, Optional, Any
+from typing import Any, Dict, List, Optional
 
 import numpy as np
-import matplotlib.pyplot as plt
 from sklearn.ensemble import GradientBoostingRegressor, RandomForestRegressor
-from sklearn.linear_model import Ridge, Lasso
+from sklearn.linear_model import Lasso, Ridge
 from sklearn.metrics import r2_score
 from sklearn.model_selection import train_test_split
 
-from collective_encoder.testplotters.disentanglement_metrics.base import BaseDisentanglementMetric
+from collective_encoder.testplotters.disentanglement_metrics.base import (
+    BaseDisentanglementMetric,
+)
 
 
 class DisentanglementDCIMetric(BaseDisentanglementMetric):

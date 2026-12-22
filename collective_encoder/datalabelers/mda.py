@@ -1,7 +1,7 @@
 from abc import ABC
-import numpy as np
+from typing import Optional
+
 import MDAnalysis as mda
-from typing import Optional, Dict, List, Union
 
 from .base import BaseLabeler
 

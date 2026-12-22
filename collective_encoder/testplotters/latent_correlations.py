@@ -1,4 +1,3 @@
-from typing import Any, Dict, List, Optional
 
 import numpy as np
 
@@ -75,8 +74,9 @@ class LatentCorrelationsPlotter(SimplePlotter):
 
         # Store 2D array, save data, and log summary results
         matrix_key = f"{name}_matrix"
-        if matrix_key in self.metrics_dict:
-            matrix_entry = self.metrics_dict[matrix_key]
+        corr_matrices = getattr(self, "correlation_matrices", {})
+        if matrix_key in corr_matrices:
+            matrix_entry = corr_matrices[matrix_key]
             corr_matrix = np.array(matrix_entry["matrix"])
             dim_names = matrix_entry.get("x_labels", [])
             n_dims = corr_matrix.shape[0]
@@ -84,9 +84,8 @@ class LatentCorrelationsPlotter(SimplePlotter):
             setattr(self, name, corr_matrix)
             self.LC = corr_matrix
             self.corr_matrix = corr_matrix
-            self.metrics_dict[name] = corr_matrix
 
-            self.save_data(corr_matrix, name)
+            self._save_data(corr_matrix, name)
 
             lc_avg = self.metrics_dict.get(f"{name}_avg", 0.0)
             lc_max = self.metrics_dict.get(f"{name}_max", 0.0)

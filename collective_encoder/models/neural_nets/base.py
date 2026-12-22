@@ -1,12 +1,12 @@
 from abc import ABC
 from typing import Any, Dict
 
-import torch
 import pytorch_lightning as pl
+import torch
 
-from collective_encoder.models.base import CEModelBase
 from collective_encoder.losses.mse import CELossMSE
 from collective_encoder.metrics.mae import CEMetricMAE
+from collective_encoder.models.base import CEModelBase
 
 
 class CENetBase(CEModelBase, pl.LightningModule, ABC):
@@ -372,6 +372,10 @@ class CENetBase(CEModelBase, pl.LightningModule, ABC):
             )
         else:
             self.log_msg("  LR warmup          = Disabled")
+        trainer = getattr(self, "_trainer", None)
+        if trainer is not None:
+            self.log_msg(f"  Precision          = {trainer.precision} (model_dtype={self.dtype})")
+            self.log_msg(f"  Accumulate grads   = {trainer.accumulate_grad_batches}")
         self.log_msg("[Hyperparameters]")
         self.print_hparams()
         self.log_msg("==================================")
@@ -462,7 +466,14 @@ class CENetBase(CEModelBase, pl.LightningModule, ABC):
         tuple
             Forward pass output ``(output_tensor, latent_tensor, metadata_dict)``.
         """
-        return self.forward(batch)
+        if isinstance(batch, (tuple, list)) and len(batch) == 2:
+            data, _ = self._batch_split(batch)
+        else:
+            data = batch
+        target_dtype = self.dtype
+        if isinstance(target_dtype, torch.dtype) and target_dtype.is_floating_point:
+            data = self._cast_floating_tensors(data, target_dtype)
+        return self.forward(data)
 
     def extra_training_step(self, inp, latent, output, labels, meta, losses):
         """
@@ -494,13 +505,83 @@ class CENetBase(CEModelBase, pl.LightningModule, ABC):
         """
         return losses
 
+    @staticmethod
+    def _cast_floating_tensors(obj: Any, target_dtype: torch.dtype) -> Any:
+        """
+        Recursively cast floating-point tensors in ``obj`` to ``target_dtype``.
+
+        Handles plain :class:`torch.Tensor`, nested ``dict``/``list``/``tuple``,
+        and PyTorch Geometric ``Data``/``Batch`` objects while leaving integer
+        and boolean tensors (and tensors already matching ``target_dtype``)
+        untouched.
+
+        Parameters
+        ----------
+        obj : Any
+            Input tensor, container, or graph batch object.
+        target_dtype : torch.dtype
+            Target floating-point dtype matching the model parameters.
+
+        Returns
+        -------
+        Any
+            Structure with floating-point tensors aligned to ``target_dtype``.
+        """
+        if isinstance(obj, torch.Tensor):
+            if obj.is_floating_point() and obj.dtype != target_dtype:
+                return obj.to(dtype=target_dtype)
+            return obj
+        if isinstance(obj, dict):
+            changed = False
+            out = {}
+            for k, v in obj.items():
+                cast_v = CENetBase._cast_floating_tensors(v, target_dtype)
+                if cast_v is not v:
+                    changed = True
+                out[k] = cast_v
+            return out if changed else obj
+        if isinstance(obj, tuple):
+            items = tuple(
+                CENetBase._cast_floating_tensors(v, target_dtype) for v in obj
+            )
+            return items if any(a is not b for a, b in zip(items, obj)) else obj
+        if isinstance(obj, list):
+            items = [
+                CENetBase._cast_floating_tensors(v, target_dtype) for v in obj
+            ]
+            return items if any(a is not b for a, b in zip(items, obj)) else obj
+        if hasattr(obj, "apply") and hasattr(obj, "keys") and callable(obj.apply):
+            # PyTorch Geometric Data / Batch objects
+            needs_cast = False
+            for key in obj.keys():
+                val = obj[key]
+                if (
+                    isinstance(val, torch.Tensor)
+                    and val.is_floating_point()
+                    and val.dtype != target_dtype
+                ):
+                    needs_cast = True
+                    break
+            if needs_cast:
+                return obj.apply(
+                    lambda t: (
+                        t.to(dtype=target_dtype)
+                        if isinstance(t, torch.Tensor)
+                        and t.is_floating_point()
+                        and t.dtype != target_dtype
+                        else t
+                    )
+                )
+        return obj
+
     def _step(self, batch, stage: str) -> torch.Tensor:
         """
         Shared forward, metric evaluation, loss aggregation, and logging routine.
 
-        Unpacks ``batch``, runs :meth:`forward`, normalizes inputs, evaluates
-        metrics under ``torch.no_grad()``, and either dispatches test plotters
-        (for ``stage == "test"``) or evaluates and aggregates losses (for
+        Unpacks ``batch``, aligns floating-point tensor dtypes with ``self.dtype``,
+        runs :meth:`forward`, normalizes inputs, evaluates metrics under
+        ``torch.no_grad()``, and either dispatches test plotters (for
+        ``stage == "test"``) or evaluates and aggregates losses (for
         ``"train"`` and ``"val"``).
 
         Parameters
@@ -517,19 +598,27 @@ class CENetBase(CEModelBase, pl.LightningModule, ABC):
             during ``"train"`` and ``"val"``.
         """
         data, labels = self._batch_split(batch)
+        target_dtype = self.dtype
+        if isinstance(target_dtype, torch.dtype) and target_dtype.is_floating_point:
+            data = self._cast_floating_tensors(data, target_dtype)
+            labels = self._cast_floating_tensors(labels, target_dtype)
         output, latent, meta = self(data)
         labels = self._align_targets(output, labels, meta, stage=stage)
-        data = self.normalize(data)
         trainer = getattr(self, "_trainer", None)
-        batch_size = (
-            trainer.datamodule.batch_size
-            if trainer is not None and getattr(trainer, "datamodule", None) is not None
-            else None
-        )
+        dm = getattr(trainer, "datamodule", None) if trainer is not None else None
+        if dm is not None:
+            if stage == "val":
+                batch_size = getattr(dm, "val_batch_size", None) or getattr(dm, "batch_size", None)
+            elif stage == "test":
+                batch_size = getattr(dm, "test_batch_size", None) or getattr(dm, "batch_size", None)
+            else:
+                batch_size = getattr(dm, "batch_size", None)
+        else:
+            batch_size = None
 
         with torch.no_grad():
             metrics = self.metrics if stage in ["train", "val"] else self.test_metrics
-            metrics = self._multiple_calculate(data, latent, output, labels, meta, 
+            metrics = self._multiple_calculate(data, latent, output, labels, meta,
                                         metrics, stage, batch_size)
 
         if stage == "test":
@@ -537,12 +626,13 @@ class CENetBase(CEModelBase, pl.LightningModule, ABC):
                 self._plot_test_batch(data, latent, output, labels, meta)
             return metrics.get("mae", torch.tensor(0.0, device=self.device, dtype=self.dtype))
 
-        losses = self._multiple_calculate(data, latent, output, labels, meta, 
+        losses = self._multiple_calculate(data, latent, output, labels, meta,
                                         self.losses, stage, batch_size)
         losses = self.extra_training_step(data, latent, output, labels, meta, losses)
         loss = self.aggregate_losses(losses)
-        self.log(f"{stage}_loss", loss.detach(), prog_bar=(stage == "train"),
-                on_step=(stage == "train"), on_epoch=True, batch_size=batch_size)
+        if "loss" not in self.losses and trainer is not None:
+            self.log(f"{stage}_loss", loss.detach(), prog_bar=(stage == "train"),
+                    on_step=(stage == "train"), on_epoch=True, batch_size=batch_size)
         return loss
 
     def on_test_start(self):

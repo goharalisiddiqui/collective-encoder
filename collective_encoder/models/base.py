@@ -1,5 +1,5 @@
-from abc import ABC, abstractmethod
 import os
+from abc import ABC, abstractmethod
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 import torch
@@ -8,8 +8,8 @@ from torch_geometric.data import Data
 
 from collective_encoder import TENSOR_PRECISION
 from collective_encoder.common.module import CEModule
-from collective_encoder.metrics.mae import CEMetricMAE
 from collective_encoder.common.registry import get_module
+from collective_encoder.metrics.mae import CEMetricMAE
 
 
 class CEModelBase(nn.Module, CEModule, ABC):
@@ -168,7 +168,7 @@ class CEModelBase(nn.Module, CEModule, ABC):
             self._validate_norm_sizes(Mean, Range)
             self.Mean = Mean
             self.Range = Range
-            self.normSet = torch.tensor(True, dtype=torch.bool)
+            self.normSet = torch.tensor(True, dtype=torch.bool, device=device)
             self.log_msg("Normalization buffers set from datamodule scaler.")
 
     def normalize(self, x: Union[torch.Tensor, Data]) -> Union[torch.Tensor, Data]:
@@ -469,7 +469,12 @@ class CEModelBase(nn.Module, CEModule, ABC):
         if active_logger is None and hasattr(self, "logger"):
             active_logger = self.logger
 
-        for name, args in self.test_plotters:
+        for entry in list(self.test_plotters):
+            if not isinstance(entry, tuple):
+                # Already instantiated from a previous test() invocation
+                initialized_plotters.append(entry)
+                continue
+            name, args = entry
             try:
                 plotter_cls = get_module("testplotters", name)
                 plotter_args = (args or {}).copy()
@@ -522,6 +527,8 @@ class CEModelBase(nn.Module, CEModule, ABC):
 
         label_names = dm.get_label_names() if dm else []
         if isinstance(labels, torch.Tensor):
+            if labels.ndim == 1:
+                labels = labels.unsqueeze(1)
             if len(label_names) != labels.shape[1]:
                 self.raise_error(
                     f"Number of label names ({len(label_names)}) "
@@ -615,15 +622,17 @@ class CEModelBase(nn.Module, CEModule, ABC):
         for name, func in funcs.items():
             result, result_meta = func(inp, latent, output, labels, meta)
             results[name] = result
-            if hasattr(self, "log"):
+            if hasattr(self, "log") and getattr(self, "_trainer", None) is not None:
                 if isinstance(result, (int, float)) or (isinstance(result, torch.Tensor) and result.numel() == 1):
-                    self.log(f"{stage}_{name}", result.detach(), prog_bar=(stage == "train"),
+                    log_val = result.detach() if isinstance(result, torch.Tensor) else result
+                    self.log(f"{stage}_{name}", log_val, prog_bar=(stage == "train"),
                              on_step=(stage == "train"), on_epoch=True, batch_size=batch_size)
                 elif stage == "test":
                     self.log_warn(f"Metric '{name}' returned a non-scalar result during testing. Skipping logging for this metric.")
                 for key, value in result_meta.items():
                     if isinstance(value, (int, float)) or (isinstance(value, torch.Tensor) and value.numel() == 1):
-                        self.log(f"{stage}_{name}_{key}", value,
+                        meta_log_val = value.detach() if isinstance(value, torch.Tensor) else value
+                        self.log(f"{stage}_{name}_{key}", meta_log_val,
                                  prog_bar=False, on_step=(stage == "train"), on_epoch=True, batch_size=batch_size)
                     elif stage == "test":
                         self.log_warn(f"Metric '{name}' returned a non-scalar meta value for key '{key}' during testing. "
@@ -747,18 +756,29 @@ class CEModelBase(nn.Module, CEModule, ABC):
         self._plot_test_start()
         self.eval()
         device = next(self.parameters()).device if list(self.parameters()) else self.Mean.device
+
+        def _to_device(obj):
+            if isinstance(obj, torch.Tensor):
+                return obj.to(device)
+            if isinstance(obj, dict):
+                return {k: _to_device(v) for k, v in obj.items()}
+            if hasattr(obj, "to") and callable(obj.to):
+                return obj.to(device)
+            return obj
+
         with torch.no_grad():
             for batch in datamodule.test_dataloader():
                 data, labels = self._batch_split(batch)
-                if isinstance(data, torch.Tensor):
-                    data = data.to(device)
-                if isinstance(labels, torch.Tensor):
-                    labels = labels.to(device)
+                data = _to_device(data)
+                labels = _to_device(labels)
                 output, latent, meta = self(data)
                 labels = self._align_targets(output, labels, meta, stage="test")
-                norm_data = self.normalize(data)
+                if output is not None and getattr(self, "test_metrics", None):
+                    self._multiple_calculate(
+                        data, latent, output, labels, meta, self.test_metrics, "test"
+                    )
                 if len(self.test_plotters) > 0:
-                    self._plot_test_batch(norm_data, latent, output, labels, meta, datamodule=datamodule)
+                    self._plot_test_batch(data, latent, output, labels, meta, datamodule=datamodule)
         self._plot_test_finish()
 
     # ------------------------------------------------------------------
@@ -777,7 +797,9 @@ class CEModelBase(nn.Module, CEModule, ABC):
         checkpoint_path : str
             Destination filesystem path for the checkpoint file.
         """
-        os.makedirs(os.path.dirname(checkpoint_path), exist_ok=True)
+        parent_dir = os.path.dirname(checkpoint_path)
+        if parent_dir:
+            os.makedirs(parent_dir, exist_ok=True)
         torch.save(
             {
                 "state_dict": self.state_dict(),

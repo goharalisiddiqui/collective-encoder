@@ -1,10 +1,8 @@
 from abc import ABC, abstractmethod
-from typing import Any, Tuple, Union, Dict
+from typing import Any, Dict, Tuple, Union
 
 import numpy as np
-
 import torch
-import torch.nn.functional as F
 
 from collective_encoder.models.neural_nets.base import CENetBase
 
@@ -21,7 +19,7 @@ class AEBase(CENetBase, ABC):
     ``super().__init__()``.
     """
 
-    _REQUIRED_ARGS = ['encoder_network', 'decoder_network', 
+    _REQUIRED_ARGS = ['encoder_network', 'decoder_network',
                       'datapoint_shape', 'dataset_type']
     _OPTIONAL_ARGS = CENetBase._OPTIONAL_ARGS.copy()
     _OPTIONAL_ARGS.update({
@@ -66,17 +64,17 @@ class AEBase(CENetBase, ABC):
         """
         super().__init__(args=args, **kwargs)
         self.metatomic_model_cls = MetatomicModelAE
-        
+
         assert self.dataset_type in self._COMPATIBLE_DATASETS, (
             f"Dataset type '{self.dataset_type}' is not compatible with AE. "
             f"Compatible types: {self._COMPATIBLE_DATASETS}"
         )
-        
+
         encoder_nodes = [int(x) for x in self.encoder_network]
         encoder_nodes.insert(0, self.datapoint_shape[0])
-        
+
         self.latent_dim = encoder_nodes[-1]
-        
+
         decoder_nodes = [int(x) for x in self.decoder_network]
         decoder_nodes.insert(0, self.latent_dim)
         decoder_nodes.append(self.datapoint_shape[0])
@@ -84,7 +82,7 @@ class AEBase(CENetBase, ABC):
         self.encoder_network = encoder_nodes
         self.decoder_network = decoder_nodes
         self.init_network()
-    
+
     @abstractmethod
     def init_network(self):
         """
@@ -99,10 +97,10 @@ class AEBase(CENetBase, ABC):
     # ------------------------------------------------------------------
     # Dense-tensor normalization
     # ------------------------------------------------------------------
-    
+
     def get_norm_len(self) -> int:
         return self.datapoint_shape[0]
-    
+
     def _validate_norm_sizes(self, Mean, Range):
         expected_numel = int(np.prod(self.datapoint_shape))
         if Mean.numel() != expected_numel:
@@ -114,9 +112,15 @@ class AEBase(CENetBase, ABC):
 
     def forward(self, data):
         meta = {}
-        latent, meta_latent = self._encode(data)
+        x_norm = self.normalize(data)
+        latent, meta_latent = self.encoder(x_norm)
         latent, meta_sample = self.latent_to_decoder_input(latent)
-        output, meta_dec = self._decode(latent)
+        out_norm, meta_dec = self.decoder(latent)
+        output = self.denormalize(out_norm) if out_norm is not None else None
+        if self.normIn:
+            meta["inp_norm"] = x_norm
+            if out_norm is not None:
+                meta["output_norm"] = out_norm
         meta.update(meta_latent)
         meta.update(meta_dec)
         meta.update(meta_sample)
@@ -180,7 +184,7 @@ class AEBase(CENetBase, ABC):
         """
         std = torch.exp(0.5 * logvar)
         dist = torch.distributions.MultivariateNormal(
-            torch.zeros(mu.shape[1], dtype=mu.dtype, device=mu.device), 
+            torch.zeros(mu.shape[1], dtype=mu.dtype, device=mu.device),
             torch.eye(mu.shape[1], dtype=mu.dtype, device=mu.device)
             )
         samples = dist.rsample(mu.shape[:-1]).to(mu.device)
@@ -335,6 +339,10 @@ class MetatomicModelAE(torch.nn.Module):
             Latent mean tensor produced by ``self.encoder``.
         """
         x = self.normalize(x)
-        latent, _ = self.encoder(x)
-        mean, logvar = latent
-        return mean
+        out = self.encoder(x)
+        if isinstance(out, tuple):
+            latent = out[0]
+            if isinstance(latent, tuple):
+                return latent[0]
+            return latent
+        return out

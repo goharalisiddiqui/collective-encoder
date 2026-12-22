@@ -1,15 +1,17 @@
 
-from typing import Dict, List, Tuple, Union, Union
+from typing import Dict, List, Tuple, Union
 
-import numpy as np
 import ase
-
+import numpy as np
 import torch
 from torch.utils.data import DataLoader
+from torch_geometric.data import Batch
 
 from collective_encoder.common.registry import get_module
 from collective_encoder.datareaders.base import BaseDataReader
+
 from .bondgraph import BondGraphDataset
+
 
 class BondGraphLatentDataset(BondGraphDataset):
     """
@@ -43,7 +45,7 @@ class BondGraphLatentDataset(BondGraphDataset):
         datareader: BaseDataReader,
     ) -> Tuple[type, Dict[str, Union[float, int, str]], type]:
         return cls, {**dataset_args, "bond_indices": datareader.get_bonds()}, DataLoader
-    
+
     def __init__(
         self,
         structures: List[ase.Atoms],
@@ -59,21 +61,40 @@ class BondGraphLatentDataset(BondGraphDataset):
             args=resolved_args,
             **kwargs,
         )
-        
+
         self.encoder = get_module("models", self.encoder_name).load_from_checkpoint(
-            self.encoder_ckpt, strict=False, map_location=torch.device('cpu')
+            self.encoder_ckpt,
+            strict=False,
+            map_location=torch.device('cpu'),
+            weights_only=False,
         )
         self.encoder.eval()
         for param in self.encoder.parameters():
             param.requires_grad = False
 
-        # Encode the graphs
+        # Encode the graphs using batched PyG Data objects and public get_latent()
         self.log_msg("Encoding graphs with provided encoder...")
+        enc_dtype = getattr(self.encoder, "dtype", None)
+        encoded = []
         with torch.no_grad():
-            self.encoded = [self.encoder._encode(self[i])[0].flatten() for i in range(len(self))]
+            for i in range(len(self)):
+                item = self[i]
+                graph = item[0] if isinstance(item, tuple) else item
+                batched = Batch.from_data_list([graph])
+                if isinstance(enc_dtype, torch.dtype) and enc_dtype.is_floating_point:
+                    batched = batched.apply(
+                        lambda t: t.to(dtype=enc_dtype)
+                        if isinstance(t, torch.Tensor) and t.is_floating_point()
+                        else t
+                    )
+                z = self.encoder.get_latent(batched)
+                if isinstance(z, tuple):
+                    z = z[0]
+                encoded.append(z.flatten())
+        self.encoded = encoded
         self.log_msg("Encoding complete.")
         self.encoder = None  # Free up memory
-        
+
 
     def __len__(self):
         return len(self.structures)
@@ -88,7 +109,7 @@ class BondGraphLatentDataset(BondGraphDataset):
 
     def get(self, idx: int) -> Tuple[torch.Tensor, torch.Tensor]:
         return self.__getitem__(idx)
-    
+
     def get_data(self) -> Tuple[np.ndarray, np.ndarray]:
         """
         Get all encoded latent vectors and labels as NumPy arrays.
@@ -101,8 +122,8 @@ class BondGraphLatentDataset(BondGraphDataset):
         if isinstance(self.labels, dict):
             lbls = torch.cat([v.reshape(len(self.structures), -1) for v in self.labels.values()], dim=1).numpy()
             return np.array([d.numpy() for d in self.encoded]), lbls
-        return np.array([d.numpy() for d in self.encoded]), np.array([l.numpy() for l in self.labels])
-    
+        return np.array([d.numpy() for d in self.encoded]), np.array([lbl.numpy() for lbl in self.labels])
+
     def get_norm_data(self) -> np.ndarray:
         """
         Return array of data to be normalized.
@@ -113,7 +134,7 @@ class BondGraphLatentDataset(BondGraphDataset):
             Stacked latent vectors.
         """
         return np.vstack(self.encoded)
-    
+
     def get_datapoint_shape(self) -> tuple:
         """
         Return the shape of a single data point's features.

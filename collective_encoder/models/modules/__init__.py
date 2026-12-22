@@ -1,5 +1,5 @@
-from .pca import PCAModule
 from .fast_ica import FastICAModule
+from .pca import PCAModule
 from .tica import TICAModule
 
 __all__ = [

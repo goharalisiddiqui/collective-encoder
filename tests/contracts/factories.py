@@ -665,19 +665,15 @@ def _build_loss(name: str) -> FactoryFn:
             args = {}
         elif name == "CELossKLDGaussianMixture":
             args = {"n_components": 2}
-        elif name == "CELossKLDFlow":
-            if importlib.util.find_spec("nflows") is None:
-                pytest.skip("Optional dependency 'nflows' is not installed")
-            args = {"latent_dim": 2, "n_flows": 2, "hidden_dim": 8}
         elif name == "CELossBondDeviation":
-            # 3 atoms => 9 flattened 3D Cartesian coordinates (loss operates on inp)
+            # 3 atoms => 9 flattened 3D Cartesian coordinates (loss operates on output)
             args = {"atomic_numbers": [6, 6, 8], "bond_indices": [(0, 1), (1, 2)]}
             coords = torch.tensor(
                 [[0.0, 0.0, 0.0, 1.9, 0.0, 0.0, 3.6, 0.3, 0.0]] * 4,
                 dtype=TENSOR_PRECISION,
                 requires_grad=True,
             )
-            inp = coords
+            inp = coords.detach()
             output = coords
         elif name == "CELossSteric":
             # 3 atoms => 9 flattened 3D coordinates, with atoms 0 & 1 overlapping within vdW radius
@@ -687,7 +683,7 @@ def _build_loss(name: str) -> FactoryFn:
                 dtype=TENSOR_PRECISION,
                 requires_grad=True,
             )
-            inp = coords
+            inp = coords.detach()
             output = coords
         else:
             raise KeyError(f"Unhandled loss '{name}'")
@@ -1058,7 +1054,6 @@ CONTRACT_FACTORIES: Dict[Tuple[str, str], FactoryFn] = {
             "CELossLatent",
             "CELossKLDUniformGaussian",
             "CELossKLDGaussianMixture",
-            "CELossKLDFlow",
             "CELossBondDeviation",
             "CELossSteric",
         ]

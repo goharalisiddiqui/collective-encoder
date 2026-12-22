@@ -28,8 +28,7 @@ Test plotters are registered under the `"testplotters"` kind in [`__init__.py`](
 | Registry Key | Class | Description |
 | :--- | :--- | :--- |
 | `SimplePlotter` | `SimplePlotter` | Generic 1D and 2D scatter plots of latent variables and reconstructions vs. ground-truth labels. |
-| `ALA2plotter` | `ALA2plotter` | Alanine dipeptide ($\phi/\psi$ Ramachandran) specialized evaluation plotter. |
-| `LatentCorrelationsPlotter` | `LatentCorrelationsPlotter` | Computes and plots correlation matrices between latent dimensions and physical labels. |
+| `LatentCorrelationsPlotter` | `LatentCorrelationsPlotter` | Computes and plots correlation matrices between latent dimensions and physical labels (exposes scalar float summary metrics via `get_metrics()`). |
 | `DisentanglementPlotter` | `DisentanglementPlotter` | Evaluates a suite of formal disentanglement metrics on the learned latent space. |
 | `DisentanglementBetaMetric` | `DisentanglementBetaMetric` | $\beta$-VAE disentanglement score. |
 | `DisentanglementFactorMetric` | `DisentanglementFactorMetric` | FactorVAE disentanglement score. |

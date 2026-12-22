@@ -1,7 +1,5 @@
-import os
-import pytest
-import numpy as np
 import MDAnalysis as mda
+import pytest
 import torch
 
 from collective_encoder.common.registry import get_module
@@ -332,6 +330,7 @@ def test_multispecies_bge_forward_loss_metrics_and_decode(
 def test_default_batch_size_warning_and_zero_train_size_guard(caplog):
     """Omitting batch_size defaults to 1 with a WARNING, and batch_size > train_size is only checked when train_size > 0."""
     import logging
+
     from collective_encoder.datamodules.base import BaseDataModule
 
     class _DummyDataModule(BaseDataModule):

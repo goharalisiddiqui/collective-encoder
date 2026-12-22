@@ -29,17 +29,17 @@ class CEMetricMAEDict(CEMetricBase):
         'reduction': 'mean',
         'accumulation': 'sum',
     }
-    
-    def calculate(self, 
-                inp: torch.Tensor, 
-                latent: torch.Tensor, 
+
+    def calculate(self,
+                inp: torch.Tensor,
+                latent: torch.Tensor,
                 output: dict,
                 labels: dict,
                 meta: Dict[str, torch.Tensor],
                 ) -> Tuple[torch.Tensor, Dict[str, torch.Tensor]]:
         """
         Compute the dictionary MAE metric.
-        
+
         Parameters
         ----------
         inp : torch.Tensor
@@ -72,13 +72,13 @@ class CEMetricMAEDict(CEMetricBase):
                     mae[key + '_mae'] = torch.tensor(0.0, device=out_t.device)
             else:
                 mae[key + '_mae'] = F.l1_loss(out_t, lbl_t, reduction=self.reduction)
-        
+
         if self.accumulation == 'sum':
             mae_acc = sum(mae.values())
         elif self.accumulation == 'mean':
             mae_acc = sum(mae.values())/len(mae)
         else:
             self.raise_error(f"Accumulation type '{self.accumulation}' is not recognized.")
-            
+
         return mae_acc, mae
 

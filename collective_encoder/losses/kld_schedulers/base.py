@@ -23,8 +23,8 @@ class KLDSchedulerBase(CEModule, ABC):
     _IDENTIFIER = ""
     _REQUIRED_ARGS = []
 
-    def __init__(self, 
-                args, 
+    def __init__(self,
+                args,
                 **kwargs):
         """
         Initialize the KLD scheduler.
@@ -37,7 +37,7 @@ class KLDSchedulerBase(CEModule, ABC):
             Additional keyword arguments forwarded to ``CEModule.__init__``.
         """
         super().__init__(args=args, **kwargs)
-    
+
     @abstractmethod
     def get_kld_max(self) -> float:
         """

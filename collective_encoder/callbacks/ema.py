@@ -59,6 +59,7 @@ class EMACallback(pl.Callback):
         self._shadow_params: Dict[str, torch.Tensor] = {}
         self._backup_params: Dict[str, torch.Tensor] = {}
         self._step: int = 0
+        self._last_global_step: int = -1
         self._swapped: bool = False
 
     @staticmethod
@@ -142,6 +143,10 @@ class EMACallback(pl.Callback):
     ) -> None:
         """Ensure shadow weights are initialized before training begins."""
         self._init_shadow_params(pl_module)
+        if trainer is not None:
+            cur_step = getattr(trainer, "global_step", None)
+            if isinstance(cur_step, int):
+                self._last_global_step = cur_step
 
     def on_train_batch_end(
         self,
@@ -151,9 +156,16 @@ class EMACallback(pl.Callback):
         batch: Any,
         batch_idx: int,
     ) -> None:
-        """Update EMA shadow parameters after each training batch."""
+        """Update EMA shadow parameters once per optimizer step."""
         if not self._shadow_params:
             self._init_shadow_params(pl_module)
+
+        if trainer is not None:
+            cur_step = getattr(trainer, "global_step", None)
+            if isinstance(cur_step, int):
+                if cur_step == self._last_global_step:
+                    return
+                self._last_global_step = cur_step
 
         self._step += 1
         if self._step <= self.warmup_steps:
@@ -231,8 +243,20 @@ class EMACallback(pl.Callback):
         checkpoint: Dict[str, Any],
     ) -> None:
         """Persist EMA tracker state and write EMA weights into the checkpoint."""
+        online_params: Dict[str, torch.Tensor] = {}
+        if self._swapped and self._backup_params:
+            online_params = {
+                name: tensor.detach().cpu().clone()
+                for name, tensor in self._backup_params.items()
+            }
+        else:
+            online_params = {
+                name: param.detach().cpu().clone()
+                for name, param in self._iter_tracked_params(pl_module)
+            }
         checkpoint["ema_state"] = {
             "step": self._step,
+            "last_global_step": self._last_global_step,
             "decay": self.decay,
             "warmup_steps": self.warmup_steps,
             "update_every": self.update_every,
@@ -240,6 +264,7 @@ class EMACallback(pl.Callback):
                 name: tensor.detach().cpu().clone()
                 for name, tensor in self._shadow_params.items()
             },
+            "online_params": online_params,
         }
         state_dict = checkpoint.get("state_dict")
         if self._shadow_params and isinstance(state_dict, dict):
@@ -256,14 +281,28 @@ class EMACallback(pl.Callback):
         pl_module: pl.LightningModule,
         checkpoint: Dict[str, Any],
     ) -> None:
-        """Restore EMA shadow weights and step count from a checkpoint."""
+        """Restore EMA shadow weights, online weights, and step count from a checkpoint."""
         ema_state = checkpoint.get("ema_state")
         if not isinstance(ema_state, dict):
             return
         self._step = int(ema_state.get("step", 0))
+        if "last_global_step" in ema_state:
+            self._last_global_step = int(ema_state["last_global_step"])
+        elif trainer is not None and isinstance(getattr(trainer, "global_step", None), int):
+            self._last_global_step = int(trainer.global_step)
         shadow_params = ema_state.get("shadow_params", {})
         if isinstance(shadow_params, dict):
             self._shadow_params = {
                 name: tensor.detach().clone()
                 for name, tensor in shadow_params.items()
             }
+        online_params = ema_state.get("online_params", {})
+        if isinstance(online_params, dict) and online_params:
+            with torch.no_grad():
+                for name, param in self._iter_tracked_params(pl_module):
+                    if name in online_params:
+                        param.data.copy_(
+                            online_params[name].to(
+                                device=param.device, dtype=param.dtype
+                            )
+                        )

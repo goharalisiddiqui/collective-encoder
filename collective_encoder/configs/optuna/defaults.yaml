@@ -25,11 +25,11 @@ timeout: null
 n_jobs: 1
 
 metrics: ["val_loss"]
-direction: "minimize"
+direction: null
 
 wandb: False
-wandb_project: "information-bottleneck"
-wandb_entity: "goharalisiddiqui-tum"
+wandb_project: null
+wandb_entity: null
 
 search_space: {}
 trials_subfolder: "trials"

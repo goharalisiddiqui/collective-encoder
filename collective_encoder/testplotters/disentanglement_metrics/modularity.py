@@ -1,13 +1,14 @@
 import os
-from typing import Dict, List, Tuple, Union, Optional, Any
+from typing import Dict, List
 
 import numpy as np
-import matplotlib.pyplot as plt
 from sklearn.linear_model import Ridge
 from sklearn.metrics import r2_score
 from sklearn.model_selection import train_test_split
 
-from collective_encoder.testplotters.disentanglement_metrics.base import BaseDisentanglementMetric
+from collective_encoder.testplotters.disentanglement_metrics.base import (
+    BaseDisentanglementMetric,
+)
 
 
 class DisentanglementModularityMetric(BaseDisentanglementMetric):
@@ -60,8 +61,8 @@ class DisentanglementModularityMetric(BaseDisentanglementMetric):
         subsample_ratio = float(getattr(self, "subsample_ratio", 0.8))
         eval_explicitness = bool(getattr(self, "compute_explicitness", True))
 
-        rng = np.random.default_rng()
-        subsample_size = max(10, int(num_samples * subsample_ratio))
+        rng = np.random.default_rng(getattr(self, "random_seed", None))
+        subsample_size = min(num_samples, max(2, int(num_samples * subsample_ratio)))
 
         all_modularity_scores = []
         all_explicitness_scores = []
@@ -91,8 +92,8 @@ class DisentanglementModularityMetric(BaseDisentanglementMetric):
 
                 if mu_star > 1e-12 and num_factors > 1:
                     other_factors = [k for k in range(num_factors) if k != k_star]
-                    squared_devs = (1.0 - mi_d[other_factors] / mu_star) ** 2
-                    mod_d = float(np.sum(squared_devs) / (num_factors - 1))
+                    squared_ratios = (mi_d[other_factors] / mu_star) ** 2
+                    mod_d = 1.0 - float(np.sum(squared_ratios) / (num_factors - 1))
                 else:
                     mod_d = 0.0
 

@@ -2,8 +2,9 @@ from abc import ABC, abstractmethod
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from collective_encoder.common.module import CEModule
-from collective_encoder.datalabelers.base import BaseLabeler
 from collective_encoder.common.registry import get_module
+from collective_encoder.datalabelers.base import BaseLabeler
+
 
 class BaseDataReader(CEModule, ABC):
     """
@@ -32,7 +33,7 @@ class BaseDataReader(CEModule, ABC):
         'processors': [],
         "non_readability_tolerance": 0.02,  # Allow up to 2% of frames to be unreadable before raising an error
     }
-    
+
     def __init__(self, args: Dict[str, Any] = None, **kwargs):
         """
         Initialize the data reader and its configured processors.
@@ -46,7 +47,7 @@ class BaseDataReader(CEModule, ABC):
         """
         super().__init__(args=args, **kwargs)
         self._add_processors()
-    
+
     def get_processors(self) -> List[Any]:
         """
         Get the list of initialized data processors.
@@ -68,7 +69,7 @@ class BaseDataReader(CEModule, ABC):
         numbers, bonds, element symbols, label names, and frame counts.
         """
         return None
-    
+
     def _add_processors(self):
         """
         Instantiate all data processors configured in ``self.processors``.
@@ -83,20 +84,20 @@ class BaseDataReader(CEModule, ABC):
             processor_args = config.get('args', {})
             processors.append(
                 processor_cls(
-                    args=processor_args, 
+                    args=processor_args,
                     **self.get_run_args()
                     )
                 )
             self.log_msg(f"Initialized processor: {config['type']} with args {processor_args}")
         self.processors = processors
-    
-    def _validate_traj_length(self, 
-        indices: List[int], 
+
+    def _validate_traj_length(self,
+        indices: List[int],
         read_indices: List[Any],
         failed_indices: List[int],
         idx: int = None,
         ):
-        
+
         """
         Validate that a read trajectory meets the expected frame count threshold.
 
@@ -209,7 +210,7 @@ class BaseDataReader(CEModule, ABC):
             If not implemented by a subclass.
         """
         raise NotImplementedError("Subclasses must implement get_total_frames method")
-    
+
     def get_label_names(self) -> List[str]:
         """
         Get the names of the collective variables (labels).
@@ -224,14 +225,14 @@ class BaseDataReader(CEModule, ABC):
         AttributeError
             If `label_list` has not been set (usually done during reading).
         """
-        
+
         if not hasattr(self, 'label_list'):
             raise AttributeError(f"{type(self).__name__} does not have "
                                 "'label_list' attribute. Ensure that the "
                                 "trajectory has been read and labels have been "
                                 "computed before calling get_label_names.")
         return self.label_list
-    
+
     def initialize_labeler(self, labeler_type: str, labeler_args: dict) -> BaseLabeler:
         """
         Initialize the labeler based on the provided type and arguments.
@@ -255,13 +256,13 @@ class BaseDataReader(CEModule, ABC):
             If ``labeler_type`` is not in ``self._COMPATIBLE_LABELERS``.
         """
         if labeler_type is None:
-            labeler_type = "DUMMY" 
+            labeler_type = "DUMMY"
         if labeler_type not in self._COMPATIBLE_LABELERS:
             raise ValueError(f"Labeler type '{labeler_type}' is not compatible with this data reader. "
                              f"Compatible labelers: {self._COMPATIBLE_LABELERS}")
-        
+
         return self._initialize_labeler(labeler_type, labeler_args)
-    
+
     @abstractmethod
     def _initialize_labeler(self, labeler_type: str, labeler_args: dict) -> BaseLabeler:
         """

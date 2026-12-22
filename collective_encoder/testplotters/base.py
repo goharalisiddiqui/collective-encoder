@@ -5,6 +5,7 @@ import numpy as np
 
 from collective_encoder.common.plotter import BasePlotter
 
+
 class BaseTestPlotter(BasePlotter, ABC):
     """
     Abstract base class for all test plotters.
@@ -22,14 +23,14 @@ class BaseTestPlotter(BasePlotter, ABC):
 
     _IDENTIFIER = "BASE_TEST_PLOTTER"
     _OPTIONAL_ARGS = BasePlotter._OPTIONAL_ARGS | {
-        'data_selection': None,  
+        'data_selection': None,
         'labels_selection': None,
-        'latents_selection': None,  
+        'latents_selection': None,
         'pred_selection': None,
         'meta_selection': None,
     }
     _PLOTTER_TYPE = "test_plotter"
-    
+
     def __init__(self, args: dict = None, **kwargs):
         """
         Initialize the test plotter and its recorded metrics storage.
@@ -72,11 +73,11 @@ class BaseTestPlotter(BasePlotter, ABC):
             Mapping from metric names to their recorded scalar float values.
         """
         return self.metrics_dict.copy()
-        
+
     ############################################################################
     # Abstract Methods to be implemented by subclasses
     ############################################################################
-    
+
     @abstractmethod
     def collection_list(self) -> List[str]:
         """
@@ -91,7 +92,7 @@ class BaseTestPlotter(BasePlotter, ABC):
             Names of batch fields to accumulate across test batches.
         """
         pass
-    
+
     @abstractmethod
     def plot(self, data, latent, pred, labels, meta) -> None:
         """
@@ -161,7 +162,7 @@ class BaseTestPlotter(BasePlotter, ABC):
             else:
                 setattr(self, f"collected_{name}", np.concatenate(
                     (getattr(self, f"collected_{name}"), data_np), axis=0))
-    
+
     def add_batch(self, data, latent, pred, labels, meta):
         """
         Accumulate data from a single evaluation batch.
@@ -193,7 +194,7 @@ class BaseTestPlotter(BasePlotter, ABC):
             self._collect_data(labels, "labels")
         if "meta" in collection_list:
             self._collect_data(meta, "meta")
-    
+
     def finish(self) -> None:
         """
         Finalize testing and trigger plotting on all collected batch data.

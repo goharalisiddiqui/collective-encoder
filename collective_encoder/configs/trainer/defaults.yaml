@@ -9,6 +9,8 @@ save_serial_model: False
 
 # Trainer Settings
 nepochs: 50
+precision: fp64
+accumulate_grad_batches: 1
 optimizer: Adam
 lrate: 0.001
 weight_decay: 0.0

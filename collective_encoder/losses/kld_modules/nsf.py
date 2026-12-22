@@ -5,9 +5,10 @@ Originally based on https://arxiv.org/abs/1906.04032
 
 import torch
 
+
 def searchsorted(
-    bin_locations, 
-    inputs, 
+    bin_locations,
+    inputs,
     eps=1e-6
 ):
     """
@@ -34,7 +35,7 @@ def searchsorted(
         Integer tensor of bin indices with the same shape as ``inputs``.
     """
     bin_locations[..., -1] += eps
-    
+
     return torch.sum(inputs[..., None] >= bin_locations, dim=-1) - 1
 
 def nsf_forward(inputs, widths, heights, derivatives, cumwidths, cumheights):
@@ -71,7 +72,7 @@ def nsf_forward(inputs, widths, heights, derivatives, cumwidths, cumheights):
         same shape as ``inputs``.
     """
     bin_idx = searchsorted(cumwidths, inputs)[..., None]
-    
+
     input_cumwidths = cumwidths.gather(-1, bin_idx)[..., 0]
     input_bin_widths = widths.gather(-1, bin_idx)[..., 0]
 
@@ -83,7 +84,7 @@ def nsf_forward(inputs, widths, heights, derivatives, cumwidths, cumheights):
     input_derivatives_plus_one = derivatives[..., 1:].gather(-1, bin_idx)[..., 0]
 
     input_heights = heights.gather(-1, bin_idx)[..., 0]
-    
+
     theta = (inputs - input_cumwidths) / input_bin_widths
     theta_one_minus_theta = theta * (1 - theta)
 
@@ -145,7 +146,7 @@ def nsf_inverse(inputs, widths, heights, derivatives, cumwidths, cumheights):
         If the quadratic discriminant is negative for any element.
     """
     bin_idx = searchsorted(cumheights, inputs)[..., None]
-    
+
     input_cumwidths = cumwidths.gather(-1, bin_idx)[..., 0]
     input_bin_widths = widths.gather(-1, bin_idx)[..., 0]
 
@@ -157,7 +158,7 @@ def nsf_inverse(inputs, widths, heights, derivatives, cumwidths, cumheights):
     input_derivatives_plus_one = derivatives[..., 1:].gather(-1, bin_idx)[..., 0]
 
     input_heights = heights.gather(-1, bin_idx)[..., 0]
-    
+
     a = (inputs - input_cumheights) * (
         input_derivatives + input_derivatives_plus_one - 2 * input_delta
     ) + input_heights * (input_delta - input_derivatives)
@@ -186,4 +187,3 @@ def nsf_inverse(inputs, widths, heights, derivatives, cumwidths, cumheights):
     logabsdet = torch.log(derivative_numerator) - 2 * torch.log(denominator)
 
     return outputs, -logabsdet
-    

@@ -1,12 +1,12 @@
 import logging
-from typing import Optional, Tuple
 
 import torch
 import torch.nn as nn
 
+from collective_encoder import TENSOR_PRECISION
+
 _log = logging.getLogger(__name__)
 
-from collective_encoder import TENSOR_PRECISION
 
 class PCAModule(nn.Module):
     """PyTorch module implementing Principal Component Analysis (PCA).
@@ -36,7 +36,7 @@ class PCAModule(nn.Module):
         latent_dim: int,
         center: bool = True,
         dtype: torch.dtype = TENSOR_PRECISION,
-        
+
     ) -> None:
         """
         Initialize the PCA PyTorch module and register persistent buffers.
@@ -123,7 +123,7 @@ class PCAModule(nn.Module):
             mean_vec = torch.mean(X_float, dim=0)
             X_c = X_float - mean_vec
         else:
-            mean_vec = torch.zeros(self.input_dim, device=X_float.device)
+            mean_vec = torch.zeros(self.input_dim, device=X_float.device, dtype=self.dtype)
             X_c = X_float
 
         # SVD: X_c = U @ diag(S) @ Vh

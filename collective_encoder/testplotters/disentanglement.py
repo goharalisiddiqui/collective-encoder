@@ -2,17 +2,29 @@
 
 import logging
 import os
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional
 
 import numpy as np
 
 from collective_encoder.testplotters.base import BaseTestPlotter
-from collective_encoder.testplotters.disentanglement_metrics.beta import DisentanglementBetaMetric
-from collective_encoder.testplotters.disentanglement_metrics.factor import DisentanglementFactorMetric
-from collective_encoder.testplotters.disentanglement_metrics.dci import DisentanglementDCIMetric
-from collective_encoder.testplotters.disentanglement_metrics.mig import DisentanglementMIGMetric
-from collective_encoder.testplotters.disentanglement_metrics.sap import DisentanglementSAPMetric
-from collective_encoder.testplotters.disentanglement_metrics.modularity import DisentanglementModularityMetric
+from collective_encoder.testplotters.disentanglement_metrics.beta import (
+    DisentanglementBetaMetric,
+)
+from collective_encoder.testplotters.disentanglement_metrics.dci import (
+    DisentanglementDCIMetric,
+)
+from collective_encoder.testplotters.disentanglement_metrics.factor import (
+    DisentanglementFactorMetric,
+)
+from collective_encoder.testplotters.disentanglement_metrics.mig import (
+    DisentanglementMIGMetric,
+)
+from collective_encoder.testplotters.disentanglement_metrics.modularity import (
+    DisentanglementModularityMetric,
+)
+from collective_encoder.testplotters.disentanglement_metrics.sap import (
+    DisentanglementSAPMetric,
+)
 
 _log = logging.getLogger(__name__)
 
@@ -83,7 +95,7 @@ class DisentanglementPlotter(BaseTestPlotter):
         'generative_factors': None,
         'latent_dimensions': None,
         'confidence_interval': 0.95,
-        'confidence_level': 0.95,
+        'confidence_level': None,
         'num_models': 10,
         'test_split': 0.3,
         'factor_tolerances': 0.05,
@@ -142,7 +154,7 @@ class DisentanglementPlotter(BaseTestPlotter):
 
             metric_cls = _METRIC_MAP[m_key]
             sub_args = self._build_sub_metric_args(m_key, metric_cls, factors, l_dims)
-            
+
             try:
                 sub_plotter = metric_cls(args=sub_args, run_dir=self.run_dir)
                 sub_plotter.outpath = os.path.join(self.outpath, m_key)
@@ -272,9 +284,13 @@ class DisentanglementPlotter(BaseTestPlotter):
           3. Metric class default value.
         """
         sub_args: Dict[str, Any] = {
-            "labels_selection": getattr(self, "labels_selection", {}) or {},
-            "latents_selection": getattr(self, "latents_selection", {}) or {},
-            "meta_selection": getattr(self, "meta_selection", None),
+            "labels_selection": dict(getattr(self, "labels_selection", None) or {}),
+            "latents_selection": dict(getattr(self, "latents_selection", None) or {}),
+            "meta_selection": (
+                dict(getattr(self, "meta_selection", None))
+                if isinstance(getattr(self, "meta_selection", None), dict)
+                else getattr(self, "meta_selection", None)
+            ),
             "transformed_values": getattr(self, "transformed_values", None),
             "generative_factors": factors if factors else None,
             "latent_dimensions": l_dims if l_dims else None,
@@ -284,11 +300,11 @@ class DisentanglementPlotter(BaseTestPlotter):
         for i, elem in enumerate(l_dims):
             if elem not in sub_args["latents_selection"]:
                 sub_args["latents_selection"][elem] = i
-        
+
         for i, elem in enumerate(factors):
             if elem not in sub_args["labels_selection"]:
                 sub_args["labels_selection"][elem] = elem
-                
+
         # Inspect all optional args defined on the target metric class
         class_optional_args = getattr(metric_cls, "_OPTIONAL_ARGS", {})
 
@@ -308,12 +324,12 @@ class DisentanglementPlotter(BaseTestPlotter):
             else:
                 sub_args[param_key] = default_val
 
-        # Support confidence_level as alias for confidence_interval
-        if f"{m_name}_confidence_level" in raw_args:
+        # Support confidence_level as explicit alias for confidence_interval
+        if raw_args.get(f"{m_name}_confidence_level") is not None:
             sub_args["confidence_interval"] = raw_args[f"{m_name}_confidence_level"]
-        elif "confidence_level" in raw_args:
+        elif raw_args.get("confidence_level") is not None:
             sub_args["confidence_interval"] = raw_args["confidence_level"]
-            
+
         return sub_args
 
     def _write_unified_summary(

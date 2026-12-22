@@ -1,23 +1,25 @@
-from typing import List, Tuple, Any, Dict, Union
+from typing import Any, Dict, List, Tuple, Union
+
 import numpy as np
-import ase
 import torch
+
 from collective_encoder.datareaders.processors.base import BaseDataProcessor
+
 
 class FilterProcessor(BaseDataProcessor):
     """
     Filters frames based on label values.
     """
-    
+
     _IDENTIFIER = "FILTER"
     _REQUIRED_ARGS = [
         'label_index',
         'min_val',
         'max_val'
     ]
-    
-    def _filter_targets(self, 
-        targets: Union[List[Any], np.ndarray, torch.Tensor], 
+
+    def _filter_targets(self,
+        targets: Union[List[Any], np.ndarray, torch.Tensor],
         mask: Union[np.ndarray, List[bool]]
         ) -> Union[List[Any], np.ndarray, torch.Tensor]:
         """
@@ -48,7 +50,7 @@ class FilterProcessor(BaseDataProcessor):
             return [target for i, target in enumerate(targets) if mask[i]]
         else:
             self.raise_error(f"Unsupported target type for filtering: {type(targets)}")
-    
+
     def postprocess_seq(
         self,
         targets: Union[List[Any], np.ndarray, torch.Tensor],

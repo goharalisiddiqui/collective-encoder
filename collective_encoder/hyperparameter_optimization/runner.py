@@ -3,8 +3,7 @@
 import argparse
 import logging
 import os
-import sys
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 
 import optuna
 import yaml
@@ -54,9 +53,9 @@ def _build_sampler(
     optuna.samplers.BaseSampler
         Instantiated Optuna sampler.
     """
-    sampler_name = sampler_name.lower()
+    sampler_name = (sampler_name or "tpe").lower()
     kwargs = sampler_kwargs or {}
-    if sampler_name in ("grid", "gridsampler") or search_space.is_grid_compatible():
+    if sampler_name in ("grid", "gridsampler"):
         grid = search_space.get_grid_search_space()
         return optuna.samplers.GridSampler(search_space=grid, **kwargs)
     elif sampler_name in ("tpe", "tpesampler"):
@@ -172,8 +171,8 @@ class OptunaStudyRunner:
 
         self.directions = self.config.get("directions", None)
         if self.directions is None:
-            if "direction" in self.config:
-                direction = self.config["direction"]
+            direction = self.config.get("direction", None)
+            if direction is not None:
                 self.directions = [direction] if isinstance(direction, str) else list(direction)
             else:
                 self.directions = [infer_metric_direction(m) for m in self.metrics]
@@ -265,7 +264,7 @@ class OptunaStudyRunner:
         )
         return study
 
-    def run(self, n_trials: Optional[int] = None, timeout: Optional[int] = None, n_jobs: int = 1) -> optuna.Study:
+    def run(self, n_trials: Optional[int] = None, timeout: Optional[int] = None, n_jobs: Optional[int] = None) -> optuna.Study:
         """
         Run the Optuna hyperparameter optimization study and export visualizations.
 
@@ -297,8 +296,15 @@ class OptunaStudyRunner:
             else:
                 n_trials = 20
 
-        timeout = timeout or self.config.get("timeout", None)
-        n_jobs = n_jobs or self.config.get("n_jobs", 1)
+        timeout = timeout if timeout is not None else self.config.get("timeout", None)
+        n_jobs = n_jobs if n_jobs is not None else self.config.get("n_jobs", 1)
+        if str(self.config.get("executor", "local")).lower() == "local" and int(n_jobs) > 1:
+            _log.warning(
+                "executor='local' with n_jobs=%s runs trials in threads sharing global "
+                "stdout/logging/torch dtype state. Prefer executor='slurm' or n_jobs=1 "
+                "for thread-safe execution.",
+                n_jobs,
+            )
 
         callbacks = []
         if self.config.get("wandb", False):
@@ -452,7 +458,11 @@ def main():
         storage = config.get("storage") or f"sqlite:///{study_run_dir}/study.db"
         study = optuna.load_study(study_name=study_name, storage=storage)
         plots_output_dir = config.get("plot_dir") or os.path.join(study_run_dir, "plots")
-        export_study_visualizations(study, plots_output_dir)
+        export_study_visualizations(
+            study,
+            plots_output_dir,
+            metrics=config.get("metrics", "val_loss"),
+        )
         print(f"Plots and reports regenerated in: {plots_output_dir}")
         return
 
@@ -483,7 +493,7 @@ def main():
                             pass
 
     # Normal Study Execution: Prepare study run_dir via crb
-    config, metargs = crb.prepare_from_config(config, settings=_SETTINGS, config_path=args.config, debug=args.debug)
+    config, metargs = crb.prepare_from_config(config, settings=_SETTINGS, debug=args.debug)
 
     runner = OptunaStudyRunner(config, metargs)
     runner.run(n_trials=args.n_trials, timeout=args.timeout, n_jobs=config.get("n_jobs", 1))

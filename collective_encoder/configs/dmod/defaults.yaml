@@ -4,5 +4,6 @@ outfolder: ver
 overwrite: False
 nexp: 1
 output_to_file: False
+precision: fp64
 save_checkpoint: True
 save_serial_model: False

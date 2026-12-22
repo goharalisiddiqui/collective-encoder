@@ -1,4 +1,4 @@
-from typing import Dict, List, Union, Optional
+from typing import Dict, List, Optional, Union
 
 import MDAnalysis as mda
 import numpy as np
@@ -122,7 +122,7 @@ class StaticStructureFactorLabeler(MDALabeler):
         # q_arr shape: (K, 1), dists shape: (1, M) -> QR shape: (K, M)
         QR = self.q_arr[:, None] * dists[None, :]
         sinc_QR = np.where(QR > 1e-7, np.sin(QR) / QR, 1.0)
-        
+
         # S(q) = 1 + (2 / N) * sum_{j < k} sin(q * r_{jk}) / (q * r_{jk})
         S_q = 1.0 + (2.0 / float(n_atoms)) * np.sum(sinc_QR, axis=1)
         return {key: np.asarray(S_q, dtype=float)}

@@ -3,7 +3,6 @@ from collective_encoder.common.registry import get_module
 _MAP: dict = {
     "gaussian":          "CELossKLDUniformGaussian",
     "gaussian_mixture":  "CELossKLDGaussianMixture",
-    "nflow":             "CELossKLDFlow"
 }
 
 def create_kld_loss(name: str, args: dict, **kwargs):
@@ -24,6 +23,6 @@ def create_kld_loss(name: str, args: dict, **kwargs):
     CELossBase
         An instantiated KLD loss module.
     """
-    
+
     kld_cls = get_module("losses", _MAP[name])
     return kld_cls(args=args, **kwargs)

@@ -1,9 +1,7 @@
 from typing import Any, Dict, Tuple
 
-from ase.data import covalent_radii
-
 import torch
-from torch.distributions.normal import Normal
+from ase.data import covalent_radii
 
 from .base import CELossBase
 
@@ -26,12 +24,15 @@ class CELossSteric(CELossBase):
     """
     _IDENTIFIER = "CELossSteric"
     _REQUIRED_ARGS = ['atomic_numbers']
-    
-    def __init__(self, 
-                args: Dict[str, Any] = None, 
+    _OPTIONAL_ARGS = {
+        'bond_indices': None,
+    }
+
+    def __init__(self,
+                args: Dict[str, Any] = None,
                 **kwargs) -> None:
         super().__init__(args, **kwargs)
-        
+
         cov_radii = [covalent_radii[el] for el in self.atomic_numbers]
         cov_radii = torch.tensor(cov_radii).float()
         cov_radii = cov_radii.unsqueeze(0)
@@ -39,11 +40,11 @@ class CELossSteric(CELossBase):
         cov_mat = cov_radii.unsqueeze(0) + cd_t.unsqueeze(1)
         self.cov_mat = cov_mat.squeeze(1)
 
-    def forward(self, 
-                inp: torch.Tensor, 
-                latent: torch.Tensor, 
-                output: torch.Tensor, 
-                labels: torch.Tensor, 
+    def forward(self,
+                inp: torch.Tensor,
+                latent: torch.Tensor,
+                output: torch.Tensor,
+                labels: torch.Tensor,
                 meta: Dict[str, torch.Tensor],
                 ) -> Tuple[torch.Tensor, Dict[str, torch.Tensor]]:
         """
@@ -67,36 +68,37 @@ class CELossSteric(CELossBase):
         tuple
             (steric_loss, empty_dict).
         """
-        import torch.nn.functional as F
-        
-        coordinates = inp.view(inp.shape[0], -1, 3)
+        coordinates = output.reshape(output.shape[0], -1, 3)
         n_atoms = coordinates.shape[-2]
-        flattened_instances = coordinates.reshape(-1, n_atoms, 3)
-        n_instances = flattened_instances.shape[0]
-        flattened_coordinates = flattened_instances.reshape(-1, 3)
 
-        n_pairs = n_atoms * (n_atoms - 1)
-        mask1 = torch.zeros(n_pairs, device=inp.device)
-        mask2 = torch.zeros(n_pairs, device=inp.device)
-        cov_distances = torch.zeros(n_pairs, device=inp.device)
+        bonded_pairs = set()
+        if getattr(self, "bond_indices", None):
+            for i, j in self.bond_indices:
+                bonded_pairs.add((min(int(i), int(j)), max(int(i), int(j))))
 
-        ind = 0
+        mask1_list = []
+        mask2_list = []
+        cov_list = []
         for i in range(n_atoms):
-            for j in range(n_atoms):
-                if i == j:
+            for j in range(i + 1, n_atoms):
+                if (i, j) in bonded_pairs:
                     continue
-                mask1[ind] = i
-                mask2[ind] = j
-                cov_distances[ind] = self.cov_mat[i, j]
-                ind += 1
+                mask1_list.append(i)
+                mask2_list.append(j)
+                cov_list.append(float(self.cov_mat[i, j]))
 
-        mask1 = mask1.repeat(n_instances)
-        mask2 = mask2.repeat(n_instances)
-        cov_distances = cov_distances.repeat(n_instances)
-        set1 = flattened_coordinates[mask1.long()]
-        set2 = flattened_coordinates[mask2.long()]
+        if not mask1_list:
+            return coordinates.sum() * 0.0, {}
 
-        dist = F.pairwise_distance(set1, set2)
-        steric_mask = torch.where(dist > 0.5 * cov_distances, torch.zeros_like(dist), torch.ones_like(dist))
+        mask1 = torch.tensor(mask1_list, dtype=torch.long, device=coordinates.device)
+        mask2 = torch.tensor(mask2_list, dtype=torch.long, device=coordinates.device)
+        cov_distances = torch.tensor(
+            cov_list, dtype=coordinates.dtype, device=coordinates.device
+        ).unsqueeze(0)
+
+        set1 = coordinates[:, mask1, :]
+        set2 = coordinates[:, mask2, :]
+        dist = torch.linalg.norm(set1 - set2, dim=-1)
+        steric_mask = (dist <= 0.5 * cov_distances).to(dtype=coordinates.dtype)
         strain = ((dist - cov_distances) ** 2) * steric_mask
         return strain.mean(), {}

@@ -36,9 +36,10 @@ Data labelers are registered under the `"datalabelers"` kind in [`__init__.py`](
 | `COORDINATION` | `CoordinationCountLabeler` | Computes smooth atomic coordination numbers. |
 | `DISTANCE` | `DistanceValueLabeler` | Computes pairwise distances between specified atom pairs. |
 | `DIHEDRAL` | `DihedralValueLabeler` | Computes dihedral angles (and optional $\cos/\sin$ components) for quadruplets of atoms. |
+| `TOPOLOGY` | `TopologyLabeler` | Extracts bond lengths, bond angles, and continuous $(\cos, \sin)$ torsion angles from molecular graph topology. |
 | `COLUMN_SELECTOR` | `ColumnSelectorLabeler` | Extracts specified named columns from a tabular `pandas.DataFrame` (e.g., PLUMED output). |
-| `STRUCTURE_FACTOR` | `StaticStructureFactorLabeler` | Computes static structure factors $S(q)$. |
+| `STRUCTURE_FACTOR` (or `STATIC_STRUCTURE_FACTOR`) | `StaticStructureFactorLabeler` | Computes static structure factors $S(q)$. |
 | `DEBYE_STRUCTURE_FACTOR` | `DebyeStructureFactorLabeler` | Computes isotropic Debye scattering structure factors. |
-| `STEINHARDT_ORDER_PARAMETER` | `SteinhardtOrderParameterLabeler` | Computes Steinhardt bond-orientational order parameters ($Q_l$, $W_l$). |
+| `STEINHARDT` (or `STEINHARDT_ORDER_PARAMETER`) | `SteinhardtOrderParameterLabeler` | Computes Steinhardt bond-orientational order parameters ($q_l$, $Q_l$). |
 | `CONCAT` | `ConcatLabeler` | Concatenates the outputs of multiple labelers into a single label array. |
 | `FROM_EXTERNAL` | `FromExternalLabeler` | Extracts pre-computed label arrays from external dataset mappings (e.g., `.npz` or Hugging Face datasets). |

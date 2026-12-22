@@ -1,13 +1,15 @@
+import copy
 import logging
-from abc import ABC
 import os
-from typing import List, Any, Dict, Union
+from abc import ABC
+from typing import Any, Dict, List, Union
 
 import numpy as np
-
-from collective_encoder.common.config_check import validate_required_fields
 from gslibs.utils.filesystem import create_rundir
+
 from collective_encoder import EXECUTION_DIR
+from collective_encoder.common.config_check import validate_required_fields
+
 
 class CEModule(ABC):
     """
@@ -55,7 +57,13 @@ class CEModule(ABC):
         """
         args = dict(args) if args is not None else {}
         self.verbose_level = kwargs.get("verbose", "INFO")
-        self.verbose = self.verbose_level in [True, "INFO", "DEBUG"]
+        self.verbose = (
+            self.verbose_level is True
+            or (
+                isinstance(self.verbose_level, str)
+                and self.verbose_level.upper() in {"INFO", "DEBUG"}
+            )
+        )
         root_logger_name = kwargs.get("root_logger_name", "collective_encoder")
         self.run_dir = kwargs.get("run_dir", None)
         self.run_args = kwargs
@@ -73,13 +81,13 @@ class CEModule(ABC):
 
         for key, default_value in self._OPTIONAL_ARGS.items():
             if key not in args:
-                args[key] = default_value
+                args[key] = copy.deepcopy(default_value)
         for key in args:
             if key in self._OPTIONAL_ARGS or key in self._REQUIRED_ARGS:
                 self.__setattr__(key, args[key])
             else:
                 self.log_warn(f"Unrecognized argument '{key}' passed to {self.__class__.__name__} initialization.")
-    
+
     def _print_init_banner(self):
         """
         Log an initialization banner and filtered initialization arguments.
@@ -96,9 +104,9 @@ class CEModule(ABC):
             }
             self.ce_log_dict("Initialization args", logged_args, indent=2)
 
-    def _create_dir(self, 
-                    name: str, 
-                    var_name: str = None, 
+    def _create_dir(self,
+                    name: str,
+                    var_name: str = None,
                     use_existing: bool = False,
                     in_exec_dir: bool = False,
                     base_type: str = "run"
@@ -125,7 +133,7 @@ class CEModule(ABC):
             (treats ``name`` as an absolute path). Defaults to ``"run"``.
         """
         _BASE_PATH_MODEL = {
-            "run": self.run_dir,
+            "run": self.run_dir or "",
             "exec": EXECUTION_DIR,
             "execution": EXECUTION_DIR,
             "abs": "",
@@ -136,7 +144,8 @@ class CEModule(ABC):
 
         if in_exec_dir: # backward compatibility
             base_type = "exec"
-        dir_path = os.path.join(_BASE_PATH_MODEL.get(base_type, ""), name)
+        base_dir = _BASE_PATH_MODEL.get(base_type, "") or ""
+        dir_path = os.path.join(base_dir, name)
 
         if not os.path.exists(dir_path) or use_existing:
             os.makedirs(dir_path, exist_ok=True)
@@ -151,7 +160,7 @@ class CEModule(ABC):
             self.log_warn(f"Overwriting existing attribute '{var_name}' with new directory path.")
         self.__setattr__(var_name, dir_path)
 
-    def safe_create_dir(self, dir_path: str) -> None:
+    def safe_create_dir(self, dir_path: str) -> str:
         """
         Create a directory without overwriting an existing one and log the action.
 
@@ -172,19 +181,19 @@ class CEModule(ABC):
             os.makedirs(dir_path, exist_ok=True)
         else:
             stem = os.path.basename(dir_path)
-            dir_path = create_rundir(path=os.path.dirname(dir_path), 
+            dir_path = create_rundir(path=os.path.dirname(dir_path),
                         stem=stem,
                         nexp=1,
                         overwrite=False)
         self.log_info(f"Created directory: {dir_path}")
         return dir_path
-    
+
     def create_results_dir(self):
         """
         Create the module's ``results`` subdirectory and store its path in ``self.results_dir``.
         """
         self._create_dir("results", var_name="results_dir")
-    
+
     def create_results_file(self):
         """
         Initialize the ``results.txt`` file path inside ``self.results_dir``.
@@ -194,8 +203,8 @@ class CEModule(ABC):
         """
         if not hasattr(self, "results_dir"):
             self.create_results_dir()
-        self.results_file = os.path.join(self.results_dir, f"results.txt")
-    
+        self.results_file = os.path.join(self.results_dir, "results.txt")
+
     def log_result_msg(self, res: str) -> None:
         """
         Log a result message at INFO level and append it to ``self.results_file``.
@@ -210,7 +219,7 @@ class CEModule(ABC):
             self.create_results_file()
         with open(self.results_file, "a") as f:
             f.write(res + "\n")
-    
+
     def save_npy(self, arr: np.ndarray, label: str) -> None:
         """
         Save a NumPy array to ``self.results_dir`` as a ``.npy`` file.
@@ -227,8 +236,8 @@ class CEModule(ABC):
         npy_path = os.path.join(self.results_dir, f"{label.lower().replace(' ', '_')}.npy")
         np.save(npy_path, arr)
         self.log_result_msg(f"@@ Saved {label} to {npy_path}")
-    
-    def log_result(self, res: Union[str, float, int, list, np.ndarray, Dict], 
+
+    def log_result(self, res: Union[str, float, int, list, np.ndarray, Dict],
                 label: str = None, save_bin: bool = True) -> None:
         """
         Format and record a result value to the log and results file.
@@ -253,10 +262,11 @@ class CEModule(ABC):
             self.log_result_msg(f"{label}: {res}" if label else str(res))
         elif isinstance(res, list):
             self.log_result_msg("-"*40)
-            res = "\n".join(str(r) for r in res)
+            n_items = len(res)
+            res_str = "\n".join(str(r) for r in res)
             if not label:
-                label = "Unnmed List"
-            self.log_result_msg(f"{label} (size: {len(res)}):\n{res}")
+                label = "Unnamed List"
+            self.log_result_msg(f"{label} (size: {n_items}):\n{res_str}")
             self.log_result_msg("-"*40)
         elif isinstance(res, np.ndarray):
             self.log_result_msg("-"*40)
@@ -280,8 +290,8 @@ class CEModule(ABC):
             self.log_result_msg("-"*40)
         else:
             self.log_result_msg(f"{label}: {res}" if label else str(res))
-        
-            
+
+
     def get_args(self) -> Dict[str, Any]:
         """
         Return the configuration dictionary used to initialize this module.
@@ -315,7 +325,7 @@ class CEModule(ABC):
             Warning message to log.
         """
         self._ce_log.warning(message)
-    
+
     def log_error(self, message: str) -> None:
         """
         Emit an ERROR-level log message.
@@ -326,7 +336,7 @@ class CEModule(ABC):
             Error message to log.
         """
         self._ce_log.error(message)
-    
+
     def log_info(self, message: str) -> None:
         """
         Emit an INFO-level log message when ``self.verbose`` is ``True``.
@@ -338,7 +348,7 @@ class CEModule(ABC):
         """
         if self.verbose:
             self._ce_log.info(message)
-    
+
     def log_debug(self, message: str) -> None:
         """
         Emit a DEBUG-level log message.
@@ -349,7 +359,7 @@ class CEModule(ABC):
             Debug message to log.
         """
         self._ce_log.debug(message)
-    
+
     def log_exception(self, message: str, exc: Exception = ValueError) -> None:
         """
         Emit an ERROR-level log message with exception information.
@@ -362,7 +372,7 @@ class CEModule(ABC):
             Exception object or class passed to ``exc_info``. Defaults to ``ValueError``.
         """
         self._ce_log.error(message, exc_info=exc)
-    
+
     def log_warn(self, message: str, once=False) -> None:
         """
         Emit a WARNING-level log message, optionally deduplicated per instance.
@@ -411,7 +421,7 @@ class CEModule(ABC):
             for v in values:
                 self._ce_log.info("    %s", v)
             self._ce_log.info("End - %s", message)
-    
+
     def raise_error(self, message: str, error_type: type = ValueError) -> None:
         """
         Emit an ERROR-level log message with traceback context and raise an exception.

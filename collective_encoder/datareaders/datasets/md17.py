@@ -168,7 +168,7 @@ class MD17Reader(ExternalDatasetReaderBase):
             Resolved or default target path to the molecule's ``.npz`` file.
         """
         key = molecule_key if molecule_key is not None else self._molecule_file_key
-        if self.revised:
+        if getattr(self, "revised", True):
             filename = f"rmd17_{key}.npz"
             candidates = [
                 os.path.join(self.data_dir, "rmd17", "npz_data", filename),

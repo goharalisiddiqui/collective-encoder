@@ -1,17 +1,16 @@
-from typing import List, Optional, Dict, Union, Tuple
+from typing import Dict, List, Optional, Tuple, Union
 
-import numpy as np
 import ase
-
+import numpy as np
 import torch
-from torch.utils.data import Dataset, DataLoader
+from gslibs.utils.common import parse_slice
 from torch.nn.functional import pairwise_distance
+from torch.utils.data import DataLoader, Dataset
 from tqdm import tqdm
 
-from .base import BaseDataset
-from gslibs.utils.common import parse_slice
-
 from collective_encoder.datareaders.base import BaseDataReader
+
+from .base import BaseDataset
 
 
 class DistancesDataset(Dataset, BaseDataset):
@@ -41,10 +40,10 @@ class DistancesDataset(Dataset, BaseDataset):
         'group2': None,
         'atm_ids': None,
     }
-    
+
     @classmethod
-    def _prepare_dataset(cls, 
-                         dataset_args: Dict[str, Union[float, int, str]], 
+    def _prepare_dataset(cls,
+                         dataset_args: Dict[str, Union[float, int, str]],
                          datareader: BaseDataReader) \
         -> Tuple[type, Dict[str, Union[float, int, str]], type]:
         """
@@ -80,31 +79,44 @@ class DistancesDataset(Dataset, BaseDataset):
         else:
             group2 = parse_slice(self.group2)
             group2_indices = list(range(*group2.indices(len(atns)))) if group2 != slice(None) else list(range(len(atns)))
-        
+
+        seen_pairs = set()
         pairs = []
         for i in group1_indices:
             for j in group2_indices:
-                if j > i:
-                    pairs.append((i, j))
+                if i == j:
+                    continue
+                pair = (min(i, j), max(i, j))
+                if pair not in seen_pairs:
+                    seen_pairs.add(pair)
+                    pairs.append(pair)
         self.data_shape = (len(pairs),)
         self.pairs = pairs
-        self.distances = []
-        for s in tqdm(structures, desc="Calculating distances"):
-            distances = []
-            positions = s.get_positions()
-            for i, j in pairs:
-                dist = np.linalg.norm(positions[i] - positions[j])
-                distances.append(dist)
-            self.distances.append(torch.tensor(distances, dtype=self.dtype))
+        if len(pairs) > 0:
+            pair_i = np.array([p[0] for p in pairs], dtype=np.intp)
+            pair_j = np.array([p[1] for p in pairs], dtype=np.intp)
+            self.distances = [
+                torch.as_tensor(
+                    np.linalg.norm(
+                        s.get_positions()[pair_i] - s.get_positions()[pair_j], axis=-1
+                    ),
+                    dtype=self.dtype,
+                )
+                for s in tqdm(structures, desc="Calculating distances")
+            ]
+        else:
+            self.distances = [
+                torch.empty((0,), dtype=self.dtype) for _ in structures
+            ]
 
         self.labels = label_tensors
         self.num_inputs = len(pairs)
-        
+
         if self.atm_ids is not None:
             self.log_info(f"Distance index to atom ID mapping for {len(pairs)} pairs:")
             for ind, (i, j) in enumerate(pairs):
                 self.log_msg(f" {ind}: {self.atm_ids[i]} <-> {self.atm_ids[j]}")
-        
+
     def __len__(self):
         """
         Return the number of samples in the dataset.
@@ -132,7 +144,7 @@ class DistancesDataset(Dataset, BaseDataset):
         """
         x = (self.distances[index], self.labels[index])
         return x
-    
+
     def get_datapoint_shape(self):
         """
         Return the shape of a single data point's features.
@@ -143,7 +155,7 @@ class DistancesDataset(Dataset, BaseDataset):
             The shape of the extracted features.
         """
         return self.data_shape
-    
+
     def get_data(self):
         """
         Get all distances and labels as NumPy arrays.
@@ -153,7 +165,7 @@ class DistancesDataset(Dataset, BaseDataset):
         tuple
             Tuple of (distances_array, labels_array).
         """
-        return np.array([d.numpy() for d in self.distances]), np.array([l.numpy() for l in self.labels])
+        return np.array([d.numpy() for d in self.distances]), np.array([lbl.numpy() for lbl in self.labels])
 
     def get_norm_data(self):
         """
@@ -165,7 +177,7 @@ class DistancesDataset(Dataset, BaseDataset):
             Data to be normalized.
         """
         return np.array([d.numpy() for d in self.distances])
-    
+
     def get_metatomic_dataprocessor(self):
         """
         Get the Metatomic data processor for distance datasets.
@@ -183,12 +195,11 @@ class DistancesDataset(Dataset, BaseDataset):
 
 try:
     from metatensor.torch import Labels
-
     from metatomic.torch import (
         ModelOutput,
         System,
     )
-    
+
     class MetatomicDistanceDataset(torch.nn.Module):
         def __init__(self, pairs: List[tuple]):
             super().__init__()
@@ -201,9 +212,9 @@ try:
                 mask_j.append(j)
             self.register_buffer("mask_i", torch.tensor(mask_i, dtype=torch.long))
             self.register_buffer("mask_j", torch.tensor(mask_j, dtype=torch.long))
-        
+
         def get_atomic_types(self):
-            return [a for a in range(0, 119)],  # all elements
+            return [a for a in range(0, 119)]  # all elements
 
         def get_interaction_range(self):
             return torch.inf
@@ -219,8 +230,8 @@ try:
         ) -> torch.Tensor:
 
             pd_batch = torch.stack(
-                [pairwise_distance(systems[i].positions.view(-1,3)[self.mask_i], 
-                                systems[i].positions.view(-1,3)[self.mask_j]) 
+                [pairwise_distance(systems[i].positions.view(-1,3)[self.mask_i],
+                                systems[i].positions.view(-1,3)[self.mask_j])
                 for i in range(len(systems))], dim=0)
             return pd_batch
 

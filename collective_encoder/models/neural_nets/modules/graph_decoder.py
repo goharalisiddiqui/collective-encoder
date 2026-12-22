@@ -1,18 +1,19 @@
 from typing import Any, Dict, List, Optional
 
 import numpy as np
-
 import torch
-from torch import nn, Tensor
+from torch import Tensor, nn
 
 from collective_encoder import TENSOR_PRECISION
+
 from .mp_modules import (
-    ScalarFeatureEmbedding,
     AttentionMP,
+    ScalarFeatureEmbedding,
     apply_norm,
     build_activation,
     build_norm_layer,
 )
+
 
 class BondGraphDecoder(nn.Module):
     """Bond-based message passing GNN decoder with multi-head attention.
@@ -309,12 +310,13 @@ class BondGraphDecoder(nn.Module):
 
         def head(in_dim, n_layers=2):
             layers = []
+            cur_dim = in_dim
             for _ in range(n_layers):
-                layers.append(nn.Linear(in_dim, hidden_dim, dtype=dtype))
+                layers.append(nn.Linear(cur_dim, hidden_dim, dtype=dtype))
                 layers.append(build_activation(activation))
                 layers.append(nn.Dropout(dropout_mlp))
-                in_dim = hidden_dim
-            layers.append(nn.Linear(hidden_dim, 1, dtype=dtype))
+                cur_dim = hidden_dim
+            layers.append(nn.Linear(cur_dim, 1, dtype=dtype))
             return nn.Sequential(*layers)
 
         self.bond_head = head(bond_in, final_mlp_layers)
@@ -625,6 +627,6 @@ class BondGraphDecoder(nn.Module):
             sub_preds = self._decode_with_template(latent[mask], t_h, b_idx, a_idx, d_idx)
             for k, v in sub_preds.items():
                 if v.size(1) > 0:
-                    preds[k][mask, : v.size(1)] = v
+                    preds[k][mask, : v.size(1)] = v.to(dtype=preds[k].dtype)
 
         return preds

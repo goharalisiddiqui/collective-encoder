@@ -158,14 +158,14 @@ def kinds() -> list[str]:
 # ---------- helpers ----------
 
 
-def _is_file_path(source: str) -> bool:
+def _is_file_path(source: str | Path) -> bool:
     """
     Determine whether a plugin source specification refers to a file path.
 
     Parameters
     ----------
-    source : str
-        Module import path or filesystem path string.
+    source : str or pathlib.Path
+        Module import path or filesystem path.
 
     Returns
     -------
@@ -173,16 +173,19 @@ def _is_file_path(source: str) -> bool:
         ``True`` if ``source`` ends with ``".py"`` or contains path separators,
         otherwise ``False``.
     """
-    return source.endswith(".py") or "/" in source or "\\" in source
+    if isinstance(source, Path):
+        return True
+    s = str(source)
+    return s.endswith(".py") or "/" in s or "\\" in s
 
 
-def _import_source(source: str) -> ModuleType:
+def _import_source(source: str | Path) -> ModuleType:
     """
     Import a module either by dotted module path or from a Python file path.
 
     Parameters
     ----------
-    source : str
+    source : str or pathlib.Path
         Dotted module name or filesystem path to a ``.py`` file.
 
     Returns
@@ -194,9 +197,11 @@ def _import_source(source: str) -> ModuleType:
     ------
     FileNotFoundError
         If ``source`` is a file path that does not exist.
+    ImportError
+        If an import spec or loader cannot be created for ``source``.
     """
     if not _is_file_path(source):
-        return importlib.import_module(source)
+        return importlib.import_module(str(source))
 
     path = Path(source).expanduser().resolve()
     if not path.is_file():
@@ -209,6 +214,8 @@ def _import_source(source: str) -> ModuleType:
         return sys.modules[mod_name]
 
     spec = importlib.util.spec_from_file_location(mod_name, path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Could not create module spec for plugin file: {path}")
     module = importlib.util.module_from_spec(spec)
     sys.modules[mod_name] = module          # needed before exec for dataclasses, pickle, etc.
     try:

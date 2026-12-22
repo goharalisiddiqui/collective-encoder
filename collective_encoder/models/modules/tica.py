@@ -1,12 +1,11 @@
 import logging
-from typing import Optional
 
 import torch
 import torch.nn as nn
 
-_log = logging.getLogger(__name__)
-
 from collective_encoder import TENSOR_PRECISION
+
+_log = logging.getLogger(__name__)
 
 
 class TICAModule(nn.Module):

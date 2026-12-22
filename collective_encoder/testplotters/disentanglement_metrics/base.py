@@ -1,8 +1,8 @@
 import os
-from typing import Dict, List, Tuple, Union, Optional, Any
+from typing import Any, Dict, List, Optional, Tuple
 
-import numpy as np
 import matplotlib.pyplot as plt
+import numpy as np
 from sklearn.metrics import accuracy_score, confusion_matrix
 from sklearn.model_selection import train_test_split
 
@@ -34,7 +34,7 @@ class BaseDisentanglementMetric(BaseTestPlotter):
     """
     _IDENTIFIER = "BaseDisentanglementMetric"
     _REQUIRED_ARGS = BaseTestPlotter._REQUIRED_ARGS + [
-        'generative_factors', 
+        'generative_factors',
         'latent_dimensions'
     ]
     _OPTIONAL_ARGS = BaseTestPlotter._OPTIONAL_ARGS.copy()
@@ -65,7 +65,7 @@ class BaseDisentanglementMetric(BaseTestPlotter):
             ``BaseTestPlotter.__init__``.
         """
         super().__init__(args, **kwargs)
-        
+
         # Dedicated data folder for .npy datasets and data plots
         self.data_dir = os.path.join(self.outpath, "data")
         os.makedirs(self.data_dir, exist_ok=True)

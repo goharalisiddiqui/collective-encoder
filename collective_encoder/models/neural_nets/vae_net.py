@@ -1,14 +1,14 @@
-import numpy as np
-from typing import Any, Tuple, Dict
+from typing import Any, Dict, Tuple
 
+import numpy as np
 import torch
 
+from collective_encoder.losses.bond_deviation import CELossBondDeviation
+from collective_encoder.losses.kld_resolver import create_kld_loss
+from collective_encoder.losses.nll import CELossNLL
+from collective_encoder.losses.steric import CELossSteric
 from collective_encoder.models.neural_nets.ae_base import AEBase
 from collective_encoder.models.neural_nets.modules.variational_nn import VariationalNN
-from collective_encoder.losses.nll import CELossNLL
-from collective_encoder.losses.kld_resolver import create_kld_loss
-from collective_encoder.losses.bond_deviation import CELossBondDeviation
-from collective_encoder.losses.steric import CELossSteric
 
 EPSILON = 1e-7
 
@@ -28,12 +28,16 @@ class VAE(AEBase):
     _OPTIONAL_ARGS = AEBase._OPTIONAL_ARGS.copy()
     _OPTIONAL_ARGS.update({
         "beta": 1.0,  # Weight for the KL divergence term in the loss function
-        "kld_type": "gaussian",  # Prior distribution for the latent space (supports 'gaussian', ')
+        "kld_type": "gaussian",  # Prior distribution for the latent space (supports 'gaussian', 'gaussian_mixture')
         "kld_args": None,  # Additional arguments for the KLD loss (e.g., number of components for Gaussian Mixture)
         "use_bond_deviation_loss": False,  # Whether to include a bond deviation loss based on bonded atom pairs
         "use_steric_loss": False,
+        "bond_deviation_weight": 1.0,
+        "steric_weight": 1.0,
+        "atomic_numbers": None,
+        "bond_indices": None,
     })
-    
+
     @staticmethod
     def extract_args_from_datamodule(datamodule, args) -> dict:
         args = AEBase.extract_args_from_datamodule(datamodule, args)
@@ -49,7 +53,7 @@ class VAE(AEBase):
                 ):
         self.save_hyperparameters()
         super().__init__(args=args, **kwargs)
-        
+
         if self.kld_type == 'nflow':
             if self.kld_args is None:
                 self.kld_args = {}
@@ -67,15 +71,20 @@ class VAE(AEBase):
         if self.use_steric_loss:
             self.losses["steric_loss"] = CELossSteric({
                 "atomic_numbers": self.atomic_numbers,
+                "bond_indices": self.bond_indices,
             }, **kwargs)
 
-    def get_metad_output(self, latent: Tuple[torch.Tensor, torch.Tensor], meta: Dict[str, torch.Tensor]) -> torch.Tensor:
+    def get_metad_output(self, latent: Any, meta: Dict[str, torch.Tensor]) -> torch.Tensor:
         # For metaD we use only use the mean of the latent distribution
         mean, logvar = latent
         return mean
 
     def aggregate_losses(self, losses):
         loss = losses['rec_loss'] + self.beta * losses['reg_loss']
+        if "bond_deviation_loss" in losses:
+            loss = loss + self.bond_deviation_weight * losses["bond_deviation_loss"]
+        if "steric_loss" in losses:
+            loss = loss + self.steric_weight * losses["steric_loss"]
         return loss
 
     def print_hparams(self):
@@ -83,11 +92,11 @@ class VAE(AEBase):
         self.ce_log_dict("VAE hparams:", self.args)
 
     def init_network(self):
-        self.encoder_net = VariationalNN(layers=self.encoder_network, 
+        self.encoder_net = VariationalNN(layers=self.encoder_network,
                                         batch_norm=self.batch_norm,
                                         activation=self.activation,
                                         activation_args=self.activation_args)
-        self.decoder_net = VariationalNN(layers=self.decoder_network, 
+        self.decoder_net = VariationalNN(layers=self.decoder_network,
                                         batch_norm=self.batch_norm,
                                         activation=self.activation,
                                         activation_args=self.activation_args)
@@ -115,7 +124,7 @@ class VAE(AEBase):
         KLD schedulers (such as ``"Auto"``) can update their scheduling state.
         """
         self.losses['reg_loss'].on_validation_epoch_end(self) # FIXME: Find better way to call this, The KLDScheduler "Auto" need to know when the validation epoch ends
-    
+
     def plot_avg_sigma(self, latent_logvar):
         """
         Compute and log the mean latent standard deviation per latent dimension.
@@ -204,10 +213,10 @@ try:
         the posterior latent mean tensor.
         """
 
-        def __init__(self, 
+        def __init__(self,
                     encoder: torch.nn.Module,
                     normIn: bool = False,
-                    dmean: torch.Tensor = torch.zeros(1), 
+                    dmean: torch.Tensor = torch.zeros(1),
                     drange: torch.Tensor = torch.ones(1),
                     ):
             """
@@ -233,7 +242,7 @@ try:
             self.register_buffer('normIn', torch.tensor(normIn, dtype=torch.bool))
             self.register_buffer('Mean', dmean)
             self.register_buffer('Range', drange)
-        
+
         def get_metatomic_outputs(self):
             """
             Return the Metatomic output specification dictionary.
@@ -268,7 +277,7 @@ try:
                 # Reshape Mean and Range to match x dimensions for broadcasting
                 mean_expanded = self.Mean.view(1, -1).expand_as(x)
                 range_expanded = self.Range.view(1, -1).expand_as(x)
-                
+
                 x = (x - mean_expanded) / range_expanded
             latent = self.encoder(x)
             mean, logvar = latent

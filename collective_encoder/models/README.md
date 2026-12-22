@@ -28,12 +28,11 @@ Models are registered under the `"models"` kind in [`__init__.py`](__init__.py) 
 
 | Registry Key | Class | Description |
 | :--- | :--- | :--- |
-| `AE` / `sAE` | `AE` / `sAE` | Standard and supervised Feedforward Autoencoders. |
-| `VAE` / `sVAE` | `VAE` / `sVAE` | Standard and supervised Variational Autoencoders. |
-| `DVAE` / `sDVAE` | `DVAE` / `sDVAE` | Disentangled / Distributed Variational Autoencoders. |
-| `EDVAE` | `EDVAE` | Ensemble / Equivariant Disentangled Variational Autoencoder. |
-| `BGE` | `BondGraphEncoderDecoder` | Bond Graph Autoencoder operating on molecular graph representations. |
-| `BGE_V2` | `BondGraphEncoderDecoderV2` | Enhanced Bond Graph Autoencoder (v2). |
+| `AE` / `sAE` | `AE` / `sAE` | Standard and symmetric Feedforward Autoencoders (`normIn=True` normalizes inputs/MSE while returning raw physical outputs and MAE). |
+| `VAE` / `sVAE` | `VAE` / `sVAE` | Standard and symmetric Variational Autoencoders (supports `use_bond_deviation_loss`, `use_steric_loss`, `bond_deviation_weight`, `steric_weight`, `atomic_numbers`, `bond_indices`). |
+| `DVAE` / `sDVAE` | `DVAE` / `sDVAE` | Deterministic-decoder and symmetric Deterministic-decoder Variational Autoencoders. |
+| `EDVAE` | `EDVAE` | Embedded Deterministic Variational Autoencoder (supports `embedding_type="flatten"` for multi-dimensional structural tensors). |
+| `BGE` | `BondGraphEncoderDecoder` | Bond Graph Autoencoder operating on molecular graph representations (supports edge updates via `encoder_args.update_edges: true`, Kendall uncertainty weighting, and automorphism-invariant alignment). |
 
 ### Classical / Statistical Models
 

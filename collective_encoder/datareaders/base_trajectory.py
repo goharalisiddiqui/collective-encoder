@@ -1,21 +1,19 @@
-from abc import ABC, abstractmethod
-from typing import List, Tuple, Dict, Any, Optional, Union
 import logging
 import os
+from abc import ABC
 from multiprocessing import Pool
+from typing import Any, Dict, List, Optional, Tuple
+
+import ase
+import MDAnalysis.transformations as trans
+import numpy as np
+import torch
+from MDAnalysis.exceptions import NoDataError
 from tqdm import tqdm
 
-import numpy as np
-import ase
-
-import MDAnalysis.transformations as trans
-from MDAnalysis.exceptions import NoDataError
-
-from collective_encoder import TENSOR_PRECISION
+from collective_encoder.common.registry import get_module
 from collective_encoder.datalabelers.base import BaseLabeler
 from collective_encoder.datareaders.base import BaseDataReader
-from collective_encoder.common.registry import get_module
-import torch
 
 
 def collate_frame_label_dicts(
@@ -39,10 +37,11 @@ def collate_frame_label_dicts(
         Dictionary mapping each label key to a zero-padded 2-D tensor of shape
         ``(n_frames, max_len_key)`` with ``dtype=TENSOR_PRECISION``.
     """
+    target_dtype = torch.get_default_dtype()
     n_frames = len(frame_dicts)
     if n_frames == 0:
         keys = list(default_keys or [])
-        return {k: torch.zeros((0, 0), dtype=TENSOR_PRECISION) for k in keys}
+        return {k: torch.zeros((0, 0), dtype=target_dtype) for k in keys}
 
     all_keys: List[str] = []
     for d in frame_dicts:
@@ -58,42 +57,29 @@ def collate_frame_label_dicts(
             for d in frame_dicts
         ]
         max_len = max((a.size for a in arrays), default=0)
-        padded = torch.zeros((n_frames, max_len), dtype=TENSOR_PRECISION)
+        padded = torch.zeros((n_frames, max_len), dtype=target_dtype)
         for i, a in enumerate(arrays):
             if a.size > 0:
-                padded[i, : a.size] = torch.as_tensor(a, dtype=TENSOR_PRECISION)
+                padded[i, : a.size] = torch.as_tensor(a, dtype=target_dtype)
         out[k] = padded
     return out
 
 
-def _read_and_label(args):
+def _read_and_label_with_slots(args):
     """
-    Worker function that reads a chunk of frame sequences from a copied Universe.
-
-    Receives a pre-copied Universe (picklable MemoryReader), re-applies trajectory
-    transforms and reinitializes the labeler so no shared state is needed.
-    Takes a single packed tuple so it is compatible with ``pool.imap`` / ``pool.map``.
+    Worker function that reads a chunk of frame sequences from a copied Universe
+    and records each surviving frame's original slot index within ``seqs``.
 
     Parameters
     ----------
     args : tuple
         Seven-element tuple ``(worker_id, u_copy, selection, atns, at_elements,
-        seqs, labeler)`` where:
-        - ``worker_id`` (int): Worker index (0 enables progress bar and verbose logs).
-        - ``u_copy`` (MDAnalysis.Universe): Independent copy of the universe.
-        - ``selection`` (str): MDAnalysis atom selection string.
-        - ``atns`` (list of int): Atomic numbers for the selected atoms.
-        - ``at_elements`` (list of str): Element symbols for the selected atoms.
-        - ``seqs`` (list of int): Frame indices assigned to this worker.
-        - ``labeler`` (BaseLabeler): Labeler instance to reinitialize and evaluate.
+        seqs, labeler)``.
 
     Returns
     -------
     tuple
-        Three-element tuple ``(mol_traj, labels, failed_indices)`` containing:
-        - ``mol_traj`` (list of ase.Atoms): Extracted molecular structures.
-        - ``labels`` (list): Per-frame label outputs returned by ``labeler.compute``.
-        - ``failed_indices`` (list of int): Frame indices skipped due to ``OSError``.
+        Four-element tuple ``(mol_traj, labels, failed_indices, slot_indices)``.
     """
     worker_id, u_copy, selection, atns, at_elements, seqs, labeler = args
 
@@ -101,7 +87,7 @@ def _read_and_label(args):
 
     verbose = worker_id == 0  # Only the main process shows progress bars and logs
     if not verbose:
-        labeler.verbose = False 
+        labeler.verbose = False
     labeler.reinitialize(universe = u_copy)  # Re-initialize labeler with the copied Universe
     # Cache residue/atom-name info once — constant across all frames
     try:
@@ -116,7 +102,7 @@ def _read_and_label(args):
         atomnames = np.array([str(a.name) for a in mol.atoms])
     except NoDataError:
         atomnames = np.array(at_elements)
-    
+
     cell = mol.dimensions[:3].copy() if mol.dimensions is not None else np.zeros(3)
     periodic = not np.all(cell == 0)
 
@@ -127,31 +113,52 @@ def _read_and_label(args):
     transforms.append(trans.center_in_box(mol, center='geometry', point=[0.0,0.0,0.0], wrap=False))
 
     mol_traj, labels, failed_indices = [], [], []
-    for idx in tqdm(seqs,
-                    position=worker_id,
-                    desc=f"Worker {worker_id}",
-                    leave=False,
-                    disable=not verbose,
-                    dynamic_ncols=True):
+    slot_indices: List[int] = []
+    for local_slot, idx in enumerate(
+        tqdm(
+            seqs,
+            position=worker_id,
+            desc=f"Worker {worker_id}",
+            leave=False,
+            disable=not verbose,
+            dynamic_ncols=True,
+        )
+    ):
         try:
             u_copy.trajectory[idx]
         except OSError:
             failed_indices.append(idx)
             continue
-        
+
+        frame_cell = (
+            mol.dimensions.copy()
+            if mol.dimensions is not None
+            else np.zeros(6)
+        )
+        frame_periodic = not np.all(frame_cell[:3] == 0)
+
         for f in transforms:
             f(u_copy.trajectory.ts)
-        
-        structure = ase.Atoms(numbers=atns,
-                                positions=mol.atoms.positions.copy(),
-                                cell=cell,
-                                pbc=periodic)
-        structure.set_array('residuenames',   residues)
+
+        structure = ase.Atoms(
+            numbers=atns,
+            positions=mol.atoms.positions.copy(),
+            cell=frame_cell if frame_periodic else np.zeros(3),
+            pbc=frame_periodic,
+        )
+        structure.set_array('residuenames', residues)
         structure.set_array('residuenumbers', resids)
-        structure.set_array('atomtypes',      atomnames)
+        structure.set_array('atomtypes', atomnames)
         labels.append(labeler.compute([idx]))
         mol_traj.append(structure)
+        slot_indices.append(local_slot)
 
+    return mol_traj, labels, failed_indices, slot_indices
+
+
+def _read_and_label(args):
+    """Read and label trajectory frames, returning ``(mol_traj, labels, failed_indices)``."""
+    mol_traj, labels, failed_indices, _ = _read_and_label_with_slots(args)
     return mol_traj, labels, failed_indices
 
 class TrajectoryReaderBase(BaseDataReader, ABC):
@@ -290,19 +297,23 @@ class TrajectoryReaderBase(BaseDataReader, ABC):
                 ]
 
                 with Pool(processes=len(args)) as pool:
-                    chunk_results = pool.map(_read_and_label, args)
+                    chunk_results = pool.map(_read_and_label_with_slots, args)
 
-                # Reassemble results
+                # Reassemble results into exact original slots
                 n_seqs = len(index_list)
-                traj = [None] * n_seqs
-                label = [None] * n_seqs
+                traj_slots = [None] * n_seqs
+                label_slots = [None] * n_seqs
                 failed = []
+                eff_workers = len(args)
                 for worker_idx, result in enumerate(chunk_results):
-                    failed.extend(result[2])
-                    for local_idx, (read_traj, read_label) in enumerate(zip(result[0], result[1])):
-                        original_idx = worker_idx + local_idx * n_workers
-                        traj[original_idx] = read_traj
-                        label[original_idx] = read_label
+                    w_traj, w_lbl, w_failed, w_slots = result
+                    failed.extend(w_failed)
+                    for local_slot, read_traj, read_label in zip(w_slots, w_traj, w_lbl):
+                        original_idx = worker_idx + local_slot * eff_workers
+                        traj_slots[original_idx] = read_traj
+                        label_slots[original_idx] = read_label
+                traj = [item for item in traj_slots if item is not None]
+                label = [item for item in label_slots if item is not None]
 
             self._validate_traj_length(
                 indices=index_list,
@@ -493,7 +504,7 @@ class TrajectoryReaderBase(BaseDataReader, ABC):
             List of atomic numbers for selected atoms.
         """
         return self.atns
-    
+
     def get_element_symbols(self) -> List[str]:
         """
         Get the extracted element symbols.
@@ -504,7 +515,7 @@ class TrajectoryReaderBase(BaseDataReader, ABC):
             List of element symbols for selected atoms.
         """
         return self.at_elements
-    
+
     def get_atom_ids(self) -> List[int]:
         """
         Get the original atom IDs.
@@ -515,7 +526,7 @@ class TrajectoryReaderBase(BaseDataReader, ABC):
             List of 1-indexed atom IDs from the topology.
         """
         return self.atm_ids
-    
+
     def get_bonds(self) -> List[Tuple[int, int]]:
         """
         Get the bond connectivity for selected atoms.
@@ -526,7 +537,7 @@ class TrajectoryReaderBase(BaseDataReader, ABC):
             List of (atom_i, atom_j) index pairs.
         """
         return self.bonds
-    
+
     def select_atoms(self):
         """
         Select atoms from the MDAnalysis universe based on `self.selection`.
@@ -568,7 +579,7 @@ class TrajectoryReaderBase(BaseDataReader, ABC):
                       trans.center_in_box(mol, center='geometry', point=[0.0,0.0,0.0], wrap=False)]
         universe.trajectory.add_transformations(*transforms)
         return universe
-    
+
     def _extract_topology_info(self):
         """
         Extract atomic numbers, elements, atom ids, and bonds from the MDAnalysis atom group.
@@ -577,7 +588,7 @@ class TrajectoryReaderBase(BaseDataReader, ABC):
         self._extract_atomic_numbers()
         self._extract_atom_ids()
         self._extract_bonds()
-        
+
         self.ce_log_dict("Extracted topology: ", {
             "Number of atoms": len(self.atns),
             "Number of bonds": len(self.bonds),
@@ -585,7 +596,7 @@ class TrajectoryReaderBase(BaseDataReader, ABC):
                 a: self.at_elements.count(a) for a in set(self.at_elements)
             }
         })
-            
+
     def _extract_elements(self):
         """
         Extract atomic elements from the MDAnalysis atom group.
@@ -621,19 +632,24 @@ class TrajectoryReaderBase(BaseDataReader, ABC):
         from ase.data import atomic_numbers
         at_numbers = [atomic_numbers[el] for el in self.at_elements]
         self.atns = at_numbers
-    
+
     def _extract_atom_ids(self):
         """
         Get 1-based atom IDs from the MDAnalysis atom group.
         """
-        atm_ids = [int(at.id) + 1 for at in self.mol.atoms]
+        raw_ids = [int(at.id) for at in self.mol.atoms]
+        if raw_ids and min(raw_ids) == 0:
+            atm_ids = [i + 1 for i in raw_ids]
+        else:
+            atm_ids = raw_ids
         self.atm_ids = atm_ids
-    
+
     def _extract_bonds(self):
         """
         Get bonds from the MDAnalysis atom group and remap indices relative to the selection.
         """
         bonds = self.mol.get_connections('bonds', outside=False).indices
+        index_map = {int(idx): pos for pos, idx in enumerate(self.mol.atoms.indices)}
         for i in range(len(bonds)): # remap to mol atoms indices (without hydrogens)
-            bonds[i] = (np.where(self.mol.atoms.indices == bonds[i][0])[0][0], np.where(self.mol.atoms.indices == bonds[i][1])[0][0])
+            bonds[i] = (index_map[int(bonds[i][0])], index_map[int(bonds[i][1])])
         self.bonds = bonds

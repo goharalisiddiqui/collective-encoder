@@ -8,9 +8,10 @@ statistical methods (PCA, TICA, ICA).
 """
 
 
-from collective_encoder.common.registry import define_kind, register, lazy_exports
-from .base import CEModelBase
+from collective_encoder.common.registry import define_kind, lazy_exports, register
+
 from .analytical_base import CEAnalyticalModelBase
+from .base import CEModelBase
 
 define_kind("models", CEModelBase)
 

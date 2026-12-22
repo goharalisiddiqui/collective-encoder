@@ -9,7 +9,8 @@ implement the `write_data` method defined in `base.py`.
 """
 
 
-from collective_encoder.common.registry import define_kind, register, lazy_exports
+from collective_encoder.common.registry import define_kind, lazy_exports, register
+
 from .base import BaseDataAnalyser
 
 define_kind("dataanalysers", BaseDataAnalyser)
