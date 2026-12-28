@@ -26,8 +26,8 @@ torch.set_default_dtype(TENSOR_PRECISION)
 _COMMON_REQUIRED_KEYS = ['outpath', 'outfolder', 'nexp', 'overwrite', 'output_to_file']
 _OVERRIDABLE_DMOD_ARGS = ['batch_size', 'val_batch_size',
                          'num_workers', 'test_batch_size',
-                         'persistent_workers']
-_VALID_MODULES = ['dmod', 'trainer', 'tester']
+                         'persistent_workers', 'lag', 'symmetric_lag']
+_VALID_MODULES = ['dmod', 'trainer', 'tester', 'sweep']
 
 _PRECISION_MAP = {
     "fp64": ("fp64", "64-true", torch.float64),
@@ -187,6 +187,28 @@ def get_debug_config_path(settings: dict) -> str:
                         settings.get('module'),
                         'debug.yaml')
 
+def set_global_seed(seed: int) -> None:
+    """
+    Seed Python, NumPy, PyTorch, and PyTorch Lightning RNGs for reproducibility.
+
+    Parameters
+    ----------
+    seed : int
+        Integer random seed.
+    """
+    seed_int = int(seed)
+    random.seed(seed_int)
+    np.random.seed(seed_int)
+    torch.manual_seed(seed_int)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed_int)
+    try:
+        import pytorch_lightning as pl
+        pl.seed_everything(seed_int, workers=True)
+    except Exception:
+        pass
+
+
 def prepare_from_config(config: dict, settings: dict, debug: bool = False):
     """
     Prepare runtime directory and metadata arguments from an existing config dict.
@@ -219,10 +241,12 @@ def prepare_from_config(config: dict, settings: dict, debug: bool = False):
             with open(debug_config_path, 'r') as f:
                 debug_cfg = yaml.safe_load(f) or {}
             recursive_update(config, debug_cfg)
-        random.seed(0)
-        torch.manual_seed(0)
-        np.random.seed(0)
+        if config.get('seed') is None:
+            set_global_seed(0)
         print("Running in debug mode.")
+
+    if config.get('seed') is not None:
+        set_global_seed(int(config['seed']))
 
     check_dict_contains_keys(config, required_keys=required_keys)
 

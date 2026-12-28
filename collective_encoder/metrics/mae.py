@@ -59,6 +59,7 @@ class CEMetricMAE(CEMetricBase):
         tuple
             (mae_value, empty_dict).
         """
-        mae = F.l1_loss(inp, output, reduction=self.reduction)
+        target = meta.get("target", inp) if isinstance(meta, dict) else inp
+        mae = F.l1_loss(target, output, reduction=self.reduction)
 
         return mae, {}

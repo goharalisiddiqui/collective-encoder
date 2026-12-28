@@ -12,7 +12,9 @@ class CELossKLDUniformGaussian(CELossBase):
     """
     Standard KLD loss between a Gaussian encoder and a standard uniform Gaussian prior.
 
-    Includes a capacity scheduler (beta-VAE type) to constrain the KLD penalty.
+    Includes a capacity scheduler (beta-VAE type) to constrain the KLD penalty,
+    supporting both one-sided hinge clamping, two-sided Burgess controlled
+    capacity (``|KLD - C|``), and per-dimension free bits.
 
     Parameters
     ----------
@@ -22,21 +24,40 @@ class CELossKLDUniformGaussian(CELossBase):
         - ``logvar_name`` (str, default 'logvar_latent'): Key for latent logvar in `meta`.
         - ``kld_max_type`` (str, default 'Fixed'): Type of KLD scheduling.
         - ``kld_max_scheduler_args`` (dict, optional): Arguments for the scheduler.
+        - ``capacity_mode`` (str, default 'hinge'): How ``kld_max`` (capacity ``C``)
+          is applied:
+            - ``'hinge'``: zero out KLD penalty when ``mean_kld <= C`` (legacy default).
+            - ``'burgess'`` (aliases ``'abs'``, ``'controlled'``): two-sided
+              Burgess et al. (2018) capacity objective ``|mean_kld - C|``.
+            - ``'free_bits'``: per-dimension threshold
+              ``sum_i max(0, mean_kld_i - C)``.
+        - ``log_per_dim_kld`` (bool, default True): Whether to include per-dimension
+          mean KLD entries (``kld_ld1``, ``kld_ld2``, ...) in the returned metadata.
     kwargs : dict
         Additional keyword arguments.
     """
     _IDENTIFIER = "CELossKLDUniformGaussian"
+    _VALID_CAPACITY_MODES = ("hinge", "burgess", "abs", "controlled", "free_bits")
     _OPTIONAL_ARGS = {
         'mu_name': 'mu_latent',
         'logvar_name': 'logvar_latent',
         "kld_max_type": 'Fixed',
         "kld_max_scheduler_args": None,
+        "capacity_mode": 'hinge',
+        "log_per_dim_kld": True,
     }
 
     def __init__(self,
                 args: Dict[str, Any] = None,
                 **kwargs) -> None:
         super().__init__(args, **kwargs)
+
+        self.capacity_mode = str(self.capacity_mode).strip().lower()
+        if self.capacity_mode not in self._VALID_CAPACITY_MODES:
+            self.raise_error(
+                f"Unsupported capacity_mode '{self.capacity_mode}'. "
+                f"Expected one of {self._VALID_CAPACITY_MODES}."
+            )
 
         self.kld_scheduler = KLDResolver(self.kld_max_type,
                                         self.kld_max_scheduler_args,
@@ -52,6 +73,27 @@ class CELossKLDUniformGaussian(CELossBase):
             The parent Lightning module.
         """
         self.kld_scheduler.on_validation_epoch_end(plmodule)
+
+    def kld_per_dim(self,
+                inp: torch.Tensor,
+                latent: torch.Tensor,
+                output: torch.Tensor,
+                labels: torch.Tensor,
+                meta: Dict[str, torch.Tensor],
+                ) -> torch.Tensor:
+        """
+        Compute per-sample, per-dimension analytical KLD against N(0, 1).
+
+        Returns
+        -------
+        torch.Tensor
+            A 2D tensor of shape ``(batch_size, latent_dim)``.
+        """
+        mu = meta[self.mu_name]
+        logvar = meta[self.logvar_name]
+        # KLD between univariate gaussian and standard normal N(0, 1):
+        # https://stats.stackexchange.com/questions/7440/kl-divergence-between-two-univariate-gaussians
+        return -0.5 * (1 + logvar - mu.pow(2) - logvar.exp())
 
     def kld(self,
                 inp: torch.Tensor,
@@ -81,14 +123,7 @@ class CELossKLDUniformGaussian(CELossBase):
         torch.Tensor
             A 1D tensor of KLD values for each batch sample.
         """
-        mu = meta[self.mu_name]
-        logvar = meta[self.logvar_name]
-        # KLD between univariate gaussian to Standard, explanation here:
-        # https://stats.stackexchange.com/questions/7440/kl-divergence-between-two-univariate-gaussians
-        # Second Gaussian is zero mean and variance of 1, the prior on z
-        # sum for all the latent variables
-        kld = -0.5 * torch.sum(1 + logvar - mu.pow(2) - logvar.exp(), axis=1)
-        return kld
+        return torch.sum(self.kld_per_dim(inp, latent, output, labels, meta), dim=1)
 
     def forward(self,
                 inp: torch.Tensor,
@@ -100,8 +135,9 @@ class CELossKLDUniformGaussian(CELossBase):
         """
         Compute the total regularized KLD loss.
 
-        Applies a constraint via the KLD capacity scheduler. If the mean KLD
-        is below the scheduler's max value, the loss penalty is zeroed out.
+        Applies the configured capacity constraint (``hinge``, ``burgess``,
+        or ``free_bits``) using the KLD capacity scheduler and logs total
+        KLD, current capacity ``kld_max``, and optional per-dimension KLDs.
 
         Parameters
         ----------
@@ -121,12 +157,27 @@ class CELossKLDUniformGaussian(CELossBase):
         tuple
             (regularized_kld_loss, metric_dict).
         """
-        loss_kld = self.kld(inp, latent, output, labels, meta)
-        loss_reg = torch.mean(loss_kld, dim=0)
+        kld_dims = self.kld_per_dim(inp, latent, output, labels, meta)
+        per_dim_mean = torch.mean(kld_dims, dim=0)
+        raw_kld = torch.sum(per_dim_mean)
+        kld_max = float(self.kld_scheduler.get_kld_max())
 
-        meta = {"kld": loss_reg.detach()}
-        kld_max = self.kld_scheduler.get_kld_max()
-        if loss_reg <= kld_max:
-            loss_reg = loss_reg * 0.0
+        out_meta: Dict[str, torch.Tensor] = {
+            "kld": raw_kld.detach(),
+            "kld_max": torch.tensor(kld_max, device=raw_kld.device, dtype=raw_kld.dtype),
+        }
+        if self.log_per_dim_kld:
+            for dim_idx in range(per_dim_mean.shape[0]):
+                out_meta[f"kld_ld{dim_idx + 1}"] = per_dim_mean[dim_idx].detach()
 
-        return loss_reg, meta
+        if self.capacity_mode in ("burgess", "abs", "controlled"):
+            loss_reg = torch.abs(raw_kld - kld_max)
+        elif self.capacity_mode == "free_bits":
+            loss_reg = torch.sum(torch.clamp(per_dim_mean - kld_max, min=0.0))
+        else:
+            # Default 'hinge' mode (backward compatible)
+            loss_reg = raw_kld
+            if loss_reg <= kld_max:
+                loss_reg = loss_reg * 0.0
+
+        return loss_reg, out_meta

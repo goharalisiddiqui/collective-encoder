@@ -177,3 +177,106 @@ def test_disentanglement_plotter_scores_when_heatmap_plots_disabled(metargs):
     for key in ["DIS_beta", "DIS_factor", "DIS_dci", "DIS_mig", "DIS_sap", "DIS_mean"]:
         assert key in metrics
         assert 0.0 <= metrics[key] <= 1.05
+
+
+@pytest.mark.unit
+def test_tica_fit_preserves_sequential_order_despite_shuffled_train_dataloader(metargs):
+    """TICAModel.fit reads train_data unshuffled so lag correlations are not destroyed."""
+    from types import SimpleNamespace
+
+    from torch.utils.data import DataLoader, TensorDataset
+
+    from collective_encoder.models.tica_model import TICAModel
+
+    t = np.linspace(0, 6 * np.pi, 400)
+    rng = np.random.default_rng(0)
+    # Slow mode (high autocorrelation) + fast white noise
+    X_np = np.column_stack([
+        np.sin(t),
+        np.cos(t),
+        rng.normal(0, 1.0, len(t)),
+        rng.normal(0, 1.0, len(t)),
+    ])
+    ds = TensorDataset(torch.tensor(X_np), torch.zeros(len(t), 1))
+
+    dm = SimpleNamespace(
+        train_data=ds,
+        batch_size=64,
+        get_dataloader=lambda data, bs, shuffle=False, drop_last=False: DataLoader(
+            data, batch_size=bs, shuffle=shuffle, drop_last=drop_last
+        ),
+        train_dataloader=lambda: DataLoader(ds, batch_size=64, shuffle=True, drop_last=True),
+    )
+
+    model = TICAModel(
+        args={
+            "latent_dim": 2,
+            "datapoint_shape": (4,),
+            "dataset_type": "DISTANCES",
+            "normIn": False,
+            "lag": 5,
+        },
+        **metargs,
+    )
+    model.fit(datamodule=dm)
+    # Slow modes have autocorrelation ~cos(5 * dt) > 0.9; shuffled data would yield ~0
+    assert float(model.encoder_net.eigenvalues[0]) > 0.9
+    assert float(model.encoder_net.eigenvalues[1]) > 0.9
+
+
+@pytest.mark.unit
+def test_filter_processor_invert_and_apply_to_splits(metargs):
+    """FilterProcessor supports invert=True (exclusion) and split-selective filtering."""
+    from collective_encoder.datareaders.processors.filter import FilterProcessor
+
+    proc = FilterProcessor(
+        args={
+            "label_index": "phi",
+            "min_val": 0.2,
+            "max_val": 2.4,
+            "invert": True,
+            "apply_to_splits": ["train", "val"],
+        },
+        **metargs,
+    )
+    assert proc.should_apply_to_split(0) is True   # train
+    assert proc.should_apply_to_split(1) is True   # val
+    assert proc.should_apply_to_split(2) is False  # test (kept unfiltered)
+
+    targets = ["f0", "f1", "f2", "f3"]
+    labels = [
+        {"phi": np.array([-1.5])},  # major basin -> keep
+        {"phi": np.array([1.1])},   # C7ax rare basin -> exclude
+        {"phi": np.array([2.9])},   # C5 periodic edge -> keep
+        {"phi": np.array([0.5])},   # C7ax rare basin -> exclude
+    ]
+    out_t, out_l = proc.postprocess_seq(targets, labels)
+    assert out_t == ["f0", "f2"]
+    assert len(out_l) == 2
+
+
+@pytest.mark.unit
+def test_filter_processor_wrapped_dataset_is_picklable(metargs, tmp_path):
+    """Datasets wrapped by processors using default get_dataset_wrapper remain picklable."""
+    import pickle
+
+    from collective_encoder.datareaders.processors.filter import FilterProcessor
+    from collective_encoder.datasets.positions import PositionsDataset
+
+    proc = FilterProcessor(
+        args={"label_index": 0, "min_val": 0.0, "max_val": 1.0},
+        **metargs,
+    )
+    wrapped_cls = proc.get_dataset_wrapper(PositionsDataset, {})
+    assert issubclass(wrapped_cls, PositionsDataset)
+
+    # Verify both class and instance survive pickle and torch.save/torch.load
+    assert pickle.loads(pickle.dumps(wrapped_cls)) is wrapped_cls
+
+    ds = wrapped_cls.__new__(wrapped_cls)
+    ds._marker = "ok"
+    save_path = tmp_path / "wrapped_ds.pth"
+    torch.save(ds, save_path)
+    loaded = torch.load(save_path, weights_only=False)
+    assert isinstance(loaded, PositionsDataset)
+    assert loaded._marker == "ok"

@@ -32,7 +32,23 @@ Models are registered under the `"models"` kind in [`__init__.py`](__init__.py) 
 | `VAE` / `sVAE` | `VAE` / `sVAE` | Standard and symmetric Variational Autoencoders (supports `use_bond_deviation_loss`, `use_steric_loss`, `bond_deviation_weight`, `steric_weight`, `atomic_numbers`, `bond_indices`). |
 | `DVAE` / `sDVAE` | `DVAE` / `sDVAE` | Deterministic-decoder and symmetric Deterministic-decoder Variational Autoencoders. |
 | `EDVAE` | `EDVAE` | Embedded Deterministic Variational Autoencoder (supports `embedding_type="flatten"` for multi-dimensional structural tensors). |
+| `DeepTICA` | `DeepTICA` | Nonlinear Deep Time-lagged Independent Component Analysis encoder (Bonati et al., *PNAS* 2021) trained on time-lagged pairs (`datamodule_args.lag > 0`) with `CELossDeepTICA` and a persistent linear TICA projection head (`project_tica: True`), full checkpoint persistence, and TorchScript/Metatomic export. |
+| `VDeepTICA` | `VDeepTICA` | Variational Information-Bottleneck Deep-TICA combining a `VariationalNN` encoder with `CELossDeepTICA` on reparametrized time-lagged pairs `(z_t, z_{t+lag})` and `beta * KLD` bottleneck regularization (`project_tica: False` by default to preserve 1-to-1 per-dimension KLD alignment). |
 | `BGE` | `BondGraphEncoderDecoder` | Bond Graph Autoencoder operating on molecular graph representations (supports edge updates via `encoder_args.update_edges: true`, Kendall uncertainty weighting, and automorphism-invariant alignment). |
+
+#### `DeepTICA` & `VDeepTICA` Configuration Notes
+
+- **Time-lagged DataModule required during training/validation**: Set `datamodule_args: { lag: <frames> }` (`lag > 0`) on a sequential datamodule so batches yield time-lagged pairs `(x_t, labels_t, x_{t+lag})`. Evaluation/testing (`collective-encoder-test`) works on both lagged and static (`lag: 0`) datamodules.
+- **Required args**: `encoder_network` (or alias `network`, e.g., `[128, 64, 2]`), `datapoint_shape`, `dataset_type`.
+- **Optional args**:
+  - `latent_dim` (`None`, defaults to `encoder_network[-1]`; allows a wider nonlinear feature basis `K >= latent_dim` projected to the top `latent_dim` slow modes)
+  - `activation` (`"tanh"` default for smooth CVs/forces), `activation_args` (`None`), `batch_norm` (`False`)
+  - `tica_mode` (`"tica"` default, or `"vamp2"`), `tica_reversible` (`None` -> `True` for `"tica"`, `False` for `"vamp2"`), `tica_epsilon` (`1e-6`), `tica_center` (`True`), `tica_score_power` (`2.0`)
+  - `project_tica` (`True` in `DeepTICA`, `False` in `VDeepTICA`): controls whether outputs apply the exact full-train-split linear TICA head `(h - tica_mean) @ tica_components` refreshed before each validation epoch and saved in `best.ckpt`.
+  - `VDeepTICA` additionally accepts `beta` (`1e-3`), `kld_type` (`"gaussian"`), and `kld_args` (`None`).
+- **`tica_mode: "tica"` vs. `tica_mode: "vamp2"`**:
+  - **`"tica"` (default, reversible)** assumes equilibrium time-reversible dynamics (detailed balance), symmetrizing $C_0$ and $C_\tau$ so the whitened matrix $M = L_0^{-1} C_\tau L_0^{-\top}$ has real eigenvalues $\lambda_k$ directly tied to autocorrelation and implied timescales $t_k = -\tau / \ln|\lambda_k|$. Recommended for equilibrium MD simulations.
+  - **`"vamp2"` (non-reversible)** estimates separate covariances $C_{00}$, $C_{\tau\tau}$, and cross-covariance $C_{0\tau}$ without symmetrization, maximizing the squared singular values $\sum_k \sigma_k^2$ of $M = L_0^{-1} C_{0\tau} L_\tau^{-\top}$ (Wu & Noe, 2020). Use for non-equilibrium, driven, or short transient trajectories where detailed balance does not hold.
 
 ### Classical / Statistical Models
 

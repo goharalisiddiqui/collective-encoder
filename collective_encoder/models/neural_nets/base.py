@@ -376,6 +376,12 @@ class CENetBase(CEModelBase, pl.LightningModule, ABC):
         if trainer is not None:
             self.log_msg(f"  Precision          = {trainer.precision} (model_dtype={self.dtype})")
             self.log_msg(f"  Accumulate grads   = {trainer.accumulate_grad_batches}")
+            dm = getattr(trainer, "datamodule", None)
+            if dm is not None and int(getattr(dm, "lag", 0) or 0) > 0:
+                self.log_msg(
+                    f"  Time-lag (frames)  = {int(dm.lag)} "
+                    f"(symmetric_lag={bool(getattr(dm, 'symmetric_lag', False))})"
+                )
         self.log_msg("[Hyperparameters]")
         self.print_hparams()
         self.log_msg("==================================")
@@ -466,8 +472,8 @@ class CENetBase(CEModelBase, pl.LightningModule, ABC):
         tuple
             Forward pass output ``(output_tensor, latent_tensor, metadata_dict)``.
         """
-        if isinstance(batch, (tuple, list)) and len(batch) == 2:
-            data, _ = self._batch_split(batch)
+        if isinstance(batch, (tuple, list)) and len(batch) in (2, 3):
+            data, _, _ = self._unpack_batch(batch)
         else:
             data = batch
         target_dtype = self.dtype
@@ -597,12 +603,17 @@ class CENetBase(CEModelBase, pl.LightningModule, ABC):
             Scalar test MAE metric during ``"test"``, or aggregated scalar loss
             during ``"train"`` and ``"val"``.
         """
-        data, labels = self._batch_split(batch)
+        data, labels, target = self._unpack_batch(batch)
+        is_lagged = target is not data
         target_dtype = self.dtype
         if isinstance(target_dtype, torch.dtype) and target_dtype.is_floating_point:
             data = self._cast_floating_tensors(data, target_dtype)
             labels = self._cast_floating_tensors(labels, target_dtype)
+            target = self._cast_floating_tensors(target, target_dtype) if is_lagged else data
         output, latent, meta = self(data)
+        if is_lagged:
+            meta["target"] = target
+            meta["target_norm"] = self.normalize(target) if self.normIn else target
         labels = self._align_targets(output, labels, meta, stage=stage)
         trainer = getattr(self, "_trainer", None)
         dm = getattr(trainer, "datamodule", None) if trainer is not None else None

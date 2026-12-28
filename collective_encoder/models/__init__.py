@@ -23,6 +23,8 @@ _BUILTINS = {
     "DVAE": ("collective_encoder.models.neural_nets.dvae_net", "DVAE"),
     "sDVAE": ("collective_encoder.models.neural_nets.dvae_net", "sDVAE"),
     "EDVAE": ("collective_encoder.models.neural_nets.edvae_net", "EDVAE"),
+    "DeepTICA": ("collective_encoder.models.neural_nets.deep_tica", "DeepTICA"),
+    "VDeepTICA": ("collective_encoder.models.neural_nets.deep_tica", "VDeepTICA"),
     "BGE": ("collective_encoder.models.neural_nets.bge", "BondGraphEncoderDecoder"),
     "PCA": ("collective_encoder.models.pca_model", "PCAModel"),
     "PCAEncoder": ("collective_encoder.models.pca_model", "PCAModel"),

@@ -60,7 +60,11 @@ class CELossNLL(CELossBase):
         mu_x = meta[self.mu_name]
         logvar_x = meta[self.logvar_name]
 
-        target = meta.get("inp_norm", inp) if isinstance(meta, dict) else inp
+        target = (
+            meta.get("target_norm", meta.get("inp_norm", inp))
+            if isinstance(meta, dict)
+            else inp
+        )
         logvar_x = torch.clamp(logvar_x, min=-4.0, max=4.0) # Clamp log-variance to prevent numerical instability in exp/log operations
         sd = torch.exp(0.5 * logvar_x) + EPSILON
         p_x = Normal(mu_x, sd)

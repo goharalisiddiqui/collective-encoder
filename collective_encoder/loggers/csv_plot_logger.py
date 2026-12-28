@@ -6,7 +6,9 @@ from typing import Any, Dict, List, Optional, Union
 
 import matplotlib
 
-matplotlib.use("Agg")  # Non-interactive backend safe for headless servers & SLURM
+# Keep Jupyter's inline backend when running in a notebook; otherwise use Agg for headless/SLURM
+if "inline" not in matplotlib.get_backend().lower():
+    matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd

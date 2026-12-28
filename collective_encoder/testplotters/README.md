@@ -28,8 +28,8 @@ Test plotters are registered under the `"testplotters"` kind in [`__init__.py`](
 | Registry Key | Class | Description |
 | :--- | :--- | :--- |
 | `SimplePlotter` | `SimplePlotter` | Generic 1D and 2D scatter plots of latent variables and reconstructions vs. ground-truth labels. |
-| `LatentCorrelationsPlotter` | `LatentCorrelationsPlotter` | Computes and plots correlation matrices between latent dimensions and physical labels (exposes scalar float summary metrics via `get_metrics()`). |
-| `DisentanglementPlotter` | `DisentanglementPlotter` | Evaluates a suite of formal disentanglement metrics on the learned latent space. |
+| `LatentCorrelationsPlotter` | `LatentCorrelationsPlotter` | Computes and plots correlation matrices between latent dimensions and physical labels (exposes scalar float summary metrics via `get_metrics()`; supports `use_mu_latent` to evaluate posterior means for probabilistic models). |
+| `DisentanglementPlotter` | `DisentanglementPlotter` | Evaluates a suite of formal disentanglement metrics on the learned latent space (supports `use_mu_latent` to evaluate posterior means for probabilistic models). |
 | `DisentanglementBetaMetric` | `DisentanglementBetaMetric` | $\beta$-VAE disentanglement score. |
 | `DisentanglementFactorMetric` | `DisentanglementFactorMetric` | FactorVAE disentanglement score. |
 | `DisentanglementDCIMetric` | `DisentanglementDCIMetric` | DCI (Disentanglement, Completeness, Informativeness) metric. |

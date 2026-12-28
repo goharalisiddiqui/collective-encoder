@@ -670,6 +670,30 @@ class CEModelBase(nn.Module, CEModule, ABC):
         data, labels = batch
         return data, labels
 
+    def _unpack_batch(self, batch):
+        """
+        Unpack a dataloader batch into ``(data, labels, target)``.
+
+        Supports both standard 2-element ``(data, labels)`` batches (where
+        ``target`` is ``data`` itself) and 3-element time-lagged
+        ``(data_t, labels_t, target_t_plus_lag)`` batches.
+
+        Parameters
+        ----------
+        batch : tuple or list
+            Two-element ``(data, labels)`` or three-element
+            ``(data, labels, target)`` batch sequence.
+
+        Returns
+        -------
+        tuple of (Any, Any, Any)
+            ``(data, labels, target)`` tuple.
+        """
+        if isinstance(batch, (tuple, list)) and len(batch) == 3:
+            return batch[0], batch[1], batch[2]
+        data, labels = self._batch_split(batch)
+        return data, labels, data
+
     def _align_targets(
         self,
         output: Any,
@@ -768,10 +792,15 @@ class CEModelBase(nn.Module, CEModule, ABC):
 
         with torch.no_grad():
             for batch in datamodule.test_dataloader():
-                data, labels = self._batch_split(batch)
+                data, labels, target = self._unpack_batch(batch)
+                is_lagged = target is not data
                 data = _to_device(data)
                 labels = _to_device(labels)
+                target = _to_device(target) if is_lagged else data
                 output, latent, meta = self(data)
+                if is_lagged:
+                    meta["target"] = target
+                    meta["target_norm"] = self.normalize(target) if self.normIn else target
                 labels = self._align_targets(output, labels, meta, stage="test")
                 if output is not None and getattr(self, "test_metrics", None):
                     self._multiple_calculate(

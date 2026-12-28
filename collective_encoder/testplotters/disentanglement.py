@@ -94,6 +94,7 @@ class DisentanglementPlotter(BaseTestPlotter):
         'metrics': ["beta", "factor", "dci", "mig", "sap", "modularity"],
         'generative_factors': None,
         'latent_dimensions': None,
+        'use_mu_latent': False,
         'confidence_interval': 0.95,
         'confidence_level': None,
         'num_models': 10,
@@ -114,6 +115,21 @@ class DisentanglementPlotter(BaseTestPlotter):
         return ["data", "labels", "latent", "meta"]
 
     def plot(self, data, latent, pred, labels, meta) -> None:
+        # 0. Optionally auto-select posterior mean mu_latent for probabilistic models
+        if (
+            getattr(self, "use_mu_latent", False)
+            and isinstance(meta, dict)
+            and "mu_latent" in meta
+        ):
+            mu_arr = np.asarray(meta["mu_latent"])
+            n_mu_dims = mu_arr.shape[1] if mu_arr.ndim > 1 else 1
+            if not getattr(self, "meta_selection", None):
+                self.meta_selection = {
+                    f"LD_{i + 1}_mean": ["mu_latent", i] for i in range(n_mu_dims)
+                }
+            if getattr(self, "latent_dimensions", None) is None:
+                self.latent_dimensions = list(self.meta_selection.keys())
+
         # 1. Automatically resolve generative factors if not specified
         factors = self._resolve_factors(labels=labels, meta=meta)
 
@@ -297,9 +313,12 @@ class DisentanglementPlotter(BaseTestPlotter):
         }
         raw_args = getattr(self, "args", {}) or {}
 
+        meta_sel = sub_args["meta_selection"] if isinstance(sub_args["meta_selection"], dict) else {}
         for i, elem in enumerate(l_dims):
-            if elem not in sub_args["latents_selection"]:
+            if elem not in sub_args["latents_selection"] and elem not in meta_sel:
                 sub_args["latents_selection"][elem] = i
+        if not sub_args["latents_selection"]:
+            sub_args["latents_selection"] = None
 
         for i, elem in enumerate(factors):
             if elem not in sub_args["labels_selection"]:

@@ -18,12 +18,18 @@ class ConfigResolver:
         "hidden_layers",
         "beta",
         "kld_max_value",
+        "kld_end_value",
+        "kld_end_epoch",
+        "capacity_mode",
+        "seed",
         "lr",
         "learning_rate",
         "lrate",
         "weight_decay",
         "batch_size",
         "val_batch_size",
+        "lag",
+        "symmetric_lag",
     }
 
     @classmethod
@@ -170,12 +176,32 @@ class ConfigResolver:
         if "beta" in overrides:
             cls._get_or_create_model_args(config)["beta"] = float(overrides["beta"])
 
-        # KLD capacity schedule value
+        # KLD capacity schedule value (Fixed) and linear ramp endpoints (Linear)
         if "kld_max_value" in overrides:
             net_args = cls._get_or_create_model_args(config)
             kld_args = net_args.setdefault("kld_args", {})
             kld_sched = kld_args.setdefault("kld_max_scheduler_args", {})
             kld_sched["value"] = float(overrides["kld_max_value"])
+        if "kld_end_value" in overrides:
+            net_args = cls._get_or_create_model_args(config)
+            kld_args = net_args.setdefault("kld_args", {})
+            kld_sched = kld_args.setdefault("kld_max_scheduler_args", {})
+            kld_sched["end_value"] = float(overrides["kld_end_value"])
+        if "kld_end_epoch" in overrides:
+            net_args = cls._get_or_create_model_args(config)
+            kld_args = net_args.setdefault("kld_args", {})
+            kld_sched = kld_args.setdefault("kld_max_scheduler_args", {})
+            kld_sched["end_epoch"] = int(overrides["kld_end_epoch"])
+
+        # KLD capacity mode ('hinge', 'burgess', 'free_bits')
+        if "capacity_mode" in overrides:
+            net_args = cls._get_or_create_model_args(config)
+            kld_args = net_args.setdefault("kld_args", {})
+            kld_args["capacity_mode"] = str(overrides["capacity_mode"])
+
+        # Global random seed
+        if "seed" in overrides:
+            config["seed"] = int(overrides["seed"])
 
         # Learning rate
         if "lr" in overrides:
@@ -189,11 +215,22 @@ class ConfigResolver:
         if "weight_decay" in overrides:
             config["weight_decay"] = float(overrides["weight_decay"])
 
-        # Batch sizes
+        # Batch sizes & time-lag settings
         if "batch_size" in overrides:
             config.setdefault("datamodule_args", {})["batch_size"] = int(overrides["batch_size"])
         if "val_batch_size" in overrides:
             config.setdefault("datamodule_args", {})["val_batch_size"] = int(overrides["val_batch_size"])
+        if "lag" in overrides:
+            lag_val = int(overrides["lag"])
+            mtype = str(config.get("model_type", config.get("network_type", ""))).upper()
+            if mtype == "TICA":
+                cls._get_or_create_model_args(config)["lag"] = lag_val
+            else:
+                config.setdefault("datamodule_args", {})["lag"] = lag_val
+        if "symmetric_lag" in overrides:
+            config.setdefault("datamodule_args", {})["symmetric_lag"] = bool(
+                cls._coerce_value(overrides["symmetric_lag"])
+            )
 
     @staticmethod
     def _coerce_value(value: Any) -> Any:

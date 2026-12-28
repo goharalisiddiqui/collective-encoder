@@ -273,7 +273,7 @@ class BasePlotter(CEModule, ABC):
         ValueError
             If the selection is invalid or uses an unsupported selection type.
         """
-        if selection is None:
+        if not selection:
             return {}
         self._check_selections_validity(selection, data, dataname)
         sel_type = type(selection.values().__iter__().__next__())

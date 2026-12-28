@@ -124,8 +124,23 @@ class CEAnalyticalModelBase(CEModelBase, ABC):
                 raise ValueError(
                     f"Either datamodule or X must be provided to fit {type(self).__name__}."
                 )
+            if (
+                hasattr(datamodule, "get_dataloader")
+                and getattr(datamodule, "train_data", None) is not None
+                and hasattr(datamodule, "batch_size")
+            ):
+                # Preserve exact frame order (critical for TICA) and include all samples
+                loader = datamodule.get_dataloader(
+                    datamodule.train_data,
+                    datamodule.batch_size,
+                    shuffle=False,
+                    drop_last=False,
+                )
+            else:
+                loader = datamodule.train_dataloader()
+
             batches = []
-            for batch in datamodule.train_dataloader():
+            for batch in loader:
                 data, _ = self._batch_split(batch)
                 batches.append(
                     data.detach().cpu()

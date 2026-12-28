@@ -3,6 +3,7 @@ import logging
 import os
 import re
 import shlex
+import sys
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 import numpy as np
@@ -16,8 +17,8 @@ from gslibs.drivers.driverutils.slurm import (
 )
 
 import collective_encoder.ce_run_base as crb
-from collective_encoder.hyperparameter_optimization.resolver import ConfigResolver
-from collective_encoder.hyperparameter_optimization.search_space import SearchSpace
+from collective_encoder.sweep.resolver import ConfigResolver
+from collective_encoder.sweep.search_space import SearchSpace
 from collective_encoder.trainer import run_training_experiment
 
 _log = logging.getLogger(__name__)
@@ -427,15 +428,26 @@ class OptunaObjective:
         os.makedirs(slurm_job_dir, exist_ok=True)
 
         # Initialize driver directly from header file using gslibs
+        header_path = (
+            os.path.abspath(self.slurm_header_file)
+            if self.slurm_header_file
+            else self.slurm_header_file
+        )
         driver = slurm_driver.from_header_file(
-            header_path=self.slurm_header_file,
+            header_path=header_path,
             job_name=f"{self.study_name}_t{trial.number:04d}",
             run_dir=slurm_job_dir,
         )
 
-        # Ensure job executes from working directory so relative dataset/trajectory paths resolve
+        # Ensure job executes from working directory with the active virtualenv / CLI binary
         driver.add_command(f"cd {shlex.quote(os.path.abspath(os.getcwd()))}")
-        driver.add_command(f"collective-encoder-train --config {shlex.quote(os.path.abspath(trial_config_file))}")
+        venv_dir = os.environ.get("VIRTUAL_ENV")
+        activate_script = os.path.join(venv_dir, "bin", "activate") if venv_dir else ""
+        if activate_script and os.path.isfile(activate_script):
+            driver.add_command(f"source {shlex.quote(activate_script)}")
+        train_bin = os.path.join(os.path.dirname(sys.executable), "collective-encoder-train")
+        train_cmd = shlex.quote(train_bin) if os.path.isfile(train_bin) else "collective-encoder-train"
+        driver.add_command(f"{train_cmd} --config {shlex.quote(os.path.abspath(trial_config_file))}")
 
         _log.info(f"Submitting Slurm job for Trial {trial.number} from {slurm_job_dir}")
         job_id = driver.submit_slurm()

@@ -9,14 +9,81 @@ from collective_encoder.datareaders.processors.base import BaseDataProcessor
 class FilterProcessor(BaseDataProcessor):
     """
     Filters frames based on label values.
+
+    Parameters
+    ----------
+    args : dict, optional
+        Configuration dictionary. Required keys:
+        - ``label_index`` (int or str): Column index or dictionary key of the label to filter on.
+        - ``min_val`` (float): Lower bound of the interval ``(min_val, max_val)``.
+        - ``max_val`` (float): Upper bound of the interval ``(min_val, max_val)``.
+        Optional keys:
+        - ``invert`` (bool, default False): When ``False``, retain frames strictly inside
+          ``(min_val, max_val)``. When ``True``, exclude frames inside ``(min_val, max_val)``
+          (useful for rare-state holdout experiments).
+        - ``apply_to_splits`` (list of str or int, optional): Restrict filtering to specific
+          splits (e.g. ``["train", "val"]`` or ``[0, 1]``). Default ``None`` applies to all splits.
     """
 
     _IDENTIFIER = "FILTER"
+    _SPLIT_NAME_TO_IDX = {"train": 0, "val": 1, "validation": 1, "test": 2, "predict": 3}
     _REQUIRED_ARGS = [
         'label_index',
         'min_val',
         'max_val'
     ]
+    _OPTIONAL_ARGS = {
+        'invert': False,
+        'apply_to_splits': None,
+    }
+
+    def __init__(self, args: Dict[str, Any] = None, **kwargs):
+        super().__init__(args=args, **kwargs)
+        self._allowed_split_indices = None
+        if self.apply_to_splits is not None:
+            resolved = set()
+            for item in self.apply_to_splits:
+                if isinstance(item, int):
+                    resolved.add(item)
+                elif isinstance(item, str):
+                    key = item.strip().lower()
+                    if key not in self._SPLIT_NAME_TO_IDX:
+                        self.raise_error(
+                            f"Unknown split name '{item}' in apply_to_splits. "
+                            f"Expected one of {sorted(self._SPLIT_NAME_TO_IDX.keys())}."
+                        )
+                    resolved.add(self._SPLIT_NAME_TO_IDX[key])
+                else:
+                    self.raise_error(f"Invalid split specifier in apply_to_splits: {item!r}")
+            self._allowed_split_indices = resolved
+
+    def should_apply_to_split(self, split_idx: int) -> bool:
+        """
+        Return whether this filter should be applied to the given split index.
+
+        Parameters
+        ----------
+        split_idx : int
+            Zero-based split index (0: train, 1: val, 2: test, 3: predict).
+
+        Returns
+        -------
+        bool
+            ``True`` if filtering should run on ``split_idx``, else ``False``.
+        """
+        if self._allowed_split_indices is None:
+            return True
+        return split_idx in self._allowed_split_indices
+
+    def _apply_interval(self, vals: Union[np.ndarray, torch.Tensor]):
+        """Compute boolean inclusion mask for ``(min_val, max_val)``, respecting ``invert``."""
+        in_range = (vals > self.min_val) & (vals < self.max_val)
+        return ~in_range if self.invert else in_range
+
+    def _apply_scalar(self, val: float) -> bool:
+        """Compute scalar inclusion flag for ``(min_val, max_val)``, respecting ``invert``."""
+        in_range = self.min_val < val < self.max_val
+        return (not in_range) if self.invert else in_range
 
     def _filter_targets(self,
         targets: Union[List[Any], np.ndarray, torch.Tensor],
@@ -68,7 +135,7 @@ class FilterProcessor(BaseDataProcessor):
                 self.raise_error(
                     f"Unsupported label array dimensionality for filtering: {labels.ndim}"
                 )
-            mask = (vals > self.min_val) & (vals < self.max_val)
+            mask = self._apply_interval(vals)
             filtered_labels = labels[mask]
             filtered_targets = self._filter_targets(targets, mask)
             return filtered_targets, filtered_labels
@@ -76,16 +143,16 @@ class FilterProcessor(BaseDataProcessor):
             if len(labels) == 0:
                 return targets, labels
             if isinstance(labels[0], (float, int, np.floating, np.integer)):
-                mask = [self.min_val < float(lbl) < self.max_val for lbl in labels]
+                mask = [self._apply_scalar(float(lbl)) for lbl in labels]
             elif isinstance(labels[0], dict):
                 key = self.label_index
                 mask = [
-                    self.min_val < float(np.asarray(lbl[key]).reshape(-1)[0]) < self.max_val
+                    self._apply_scalar(float(np.asarray(lbl[key]).reshape(-1)[0]))
                     for lbl in labels
                 ]
             else:
                 mask = [
-                    self.min_val < float(lbl[self.label_index]) < self.max_val
+                    self._apply_scalar(float(lbl[self.label_index]))
                     for lbl in labels
                 ]
             filtered_labels = [lbl for i, lbl in enumerate(labels) if mask[i]]
@@ -99,7 +166,7 @@ class FilterProcessor(BaseDataProcessor):
                 )
             ref = labels[key]
             ref_vals = ref.reshape(-1) if ref.ndim == 1 else ref[:, 0]
-            mask = (ref_vals > self.min_val) & (ref_vals < self.max_val)
+            mask = self._apply_interval(ref_vals)
             filtered_labels = {k: v[mask] for k, v in labels.items()}
             filtered_targets = self._filter_targets(targets, mask)
             return filtered_targets, filtered_labels

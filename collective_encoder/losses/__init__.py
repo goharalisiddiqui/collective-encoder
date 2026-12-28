@@ -22,6 +22,7 @@ _BUILTINS = {
     "CELossBondDeviation": ("collective_encoder.losses.bond_deviation", "CELossBondDeviation"),
     "CELossKLDGaussianMixture": ("collective_encoder.losses.kld_gaussian_mixture", "CELossKLDGaussianMixture"),
     "CELossKLDUniformGaussian": ("collective_encoder.losses.kld_uniform_gaussian", "CELossKLDUniformGaussian"),
+    "CELossDeepTICA": ("collective_encoder.losses.deep_tica", "CELossDeepTICA"),
 }
 
 for _name, (_source, _attr) in _BUILTINS.items():

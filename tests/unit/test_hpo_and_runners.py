@@ -12,7 +12,7 @@ import collective_encoder.ce_run_base as crb
 def _load_config_resolver():
     resolver_path = os.path.join(
         os.path.dirname(crb.__file__),
-        "hyperparameter_optimization",
+        "sweep",
         "resolver.py",
     )
     spec = importlib.util.spec_from_file_location("_ce_hpo_resolver", resolver_path)
@@ -60,7 +60,7 @@ def test_hpo_config_resolver():
 @pytest.mark.unit
 def test_hpo_search_space_grid_and_continuous():
     optuna = pytest.importorskip("optuna")
-    from collective_encoder.hyperparameter_optimization.search_space import SearchSpace
+    from collective_encoder.sweep.search_space import SearchSpace
 
     grid_space = SearchSpace(
         {
@@ -91,8 +91,8 @@ def test_hpo_search_space_grid_and_continuous():
 @pytest.mark.unit
 def test_hpo_extract_metric_and_direction():
     pytest.importorskip("optuna")
-    from collective_encoder.hyperparameter_optimization.objective import extract_metric
-    from collective_encoder.hyperparameter_optimization.runner import (
+    from collective_encoder.sweep.objective import extract_metric
+    from collective_encoder.sweep.runner import (
         infer_metric_direction,
     )
 
@@ -122,8 +122,8 @@ def test_hpo_extract_metric_and_direction():
 @pytest.mark.unit
 def test_optuna_objective_read_trial_metrics_csv_fallback(tmp_path):
     pytest.importorskip("optuna")
-    from collective_encoder.hyperparameter_optimization.objective import OptunaObjective
-    from collective_encoder.hyperparameter_optimization.search_space import SearchSpace
+    from collective_encoder.sweep.objective import OptunaObjective
+    from collective_encoder.sweep.search_space import SearchSpace
 
     obj = OptunaObjective(
         base_config={},
@@ -146,3 +146,16 @@ def test_optuna_objective_read_trial_metrics_csv_fallback(tmp_path):
     assert res["val_loss"] == pytest.approx(0.4)
     assert res["test_results"]["mae"] == pytest.approx(0.2)
     assert res["run_dir"] == str(trial_dir)
+
+
+@pytest.mark.unit
+def test_sweep_module_config_and_cli_entry_points():
+    """Sweep module defaults and CLI entry points are wired under 'sweep'."""
+    pytest.importorskip("optuna")
+    from collective_encoder import cli
+    from collective_encoder.sweep import runner
+
+    assert runner._SETTINGS["module"] == "sweep"
+    assert os.path.isfile(crb.get_default_config_path(runner._SETTINGS))
+    assert os.path.isfile(crb.get_debug_config_path(runner._SETTINGS))
+    assert callable(cli.main_sweep)

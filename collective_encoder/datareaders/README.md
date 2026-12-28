@@ -38,7 +38,7 @@ Data readers are registered under the `"datareaders"` kind in [`__init__.py`](__
 Processors can be passed via `processors` in `datareader_args` to transform frame indices, structures, or labels during reading (registered under `"dataprocessors"`):
 - `CHUNK`: Expands sequence start indices into contiguous frame ranges of length `chunk_length` (adjusting total datapoints via `adjust_total_datapoints`).
 - `COARSE_GRAIN`: Coarse-grains raw frames by averaging atomic positions and labels over `cg_window` along the time/frame axis.
-- `FILTER`: Filters out frames whose label values fall outside `[min_val, max_val]`.
+- `FILTER`: Filters frames whose label values fall inside `(min_val, max_val)` (supports `invert: true` to exclude a region, e.g., rare-state holdouts, and `apply_to_splits: ["train", "val"]` to restrict filtering to specific splits).
 
 ## Example Configuration
 

@@ -270,3 +270,126 @@ def test_modularity_formula_rewards_modular_representation(tmp_path):
         meta={},
     )
     assert "modularity_score" in plotter_small.get_metrics()
+
+
+@pytest.mark.unit
+def test_kld_uniform_gaussian_burgess_free_bits_and_per_dim_logging(tmp_path):
+    """CELossKLDUniformGaussian supports Burgess |KLD-C|, free_bits, and per-dim KLD logging."""
+    mu = torch.tensor([[2.0, 0.0], [2.0, 0.0]], dtype=TENSOR_PRECISION, requires_grad=True)
+    logvar = torch.zeros_like(mu)
+    # Exact per-dim KLD: dim 0 -> 0.5 * 4 = 2.0, dim 1 -> 0.0, total = 2.0
+
+    # 1. Burgess capacity mode with C = 5.0 -> |2.0 - 5.0| = 3.0
+    burgess = CELossKLDUniformGaussian(
+        args={
+            "capacity_mode": "burgess",
+            "kld_max_type": "Fixed",
+            "kld_max_scheduler_args": {"value": 5.0},
+        },
+        run_dir=str(tmp_path / "burgess"),
+        verbose=False,
+    )
+    reg, meta = burgess(None, mu, None, None, {"mu_latent": mu, "logvar_latent": logvar})
+    assert torch.isclose(reg, torch.tensor(3.0, dtype=TENSOR_PRECISION))
+    assert torch.isclose(meta["kld"], torch.tensor(2.0, dtype=TENSOR_PRECISION))
+    assert torch.isclose(meta["kld_max"], torch.tensor(5.0, dtype=TENSOR_PRECISION))
+    assert torch.isclose(meta["kld_ld1"], torch.tensor(2.0, dtype=TENSOR_PRECISION))
+    assert torch.isclose(meta["kld_ld2"], torch.tensor(0.0, dtype=TENSOR_PRECISION))
+    reg.backward()
+    # Since KLD < C, gradient w.r.t. mu[:, 0] must be negative (pushing KLD up toward C)
+    assert float(mu.grad[0, 0].item()) < 0.0
+
+    # 2. Free-bits mode with C = 0.5 -> max(0, 2.0-0.5) + max(0, 0.0-0.5) = 1.5
+    free_bits = CELossKLDUniformGaussian(
+        args={
+            "capacity_mode": "free_bits",
+            "kld_max_type": "Fixed",
+            "kld_max_scheduler_args": {"value": 0.5},
+        },
+        run_dir=str(tmp_path / "free_bits"),
+        verbose=False,
+    )
+    reg_fb, meta_fb = free_bits(
+        None, mu.detach(), None, None, {"mu_latent": mu.detach(), "logvar_latent": logvar}
+    )
+    assert torch.isclose(reg_fb, torch.tensor(1.5, dtype=TENSOR_PRECISION))
+    assert "kld_ld1" in meta_fb and "kld_ld2" in meta_fb
+
+    # 3. Invalid capacity_mode raises ValueError
+    with pytest.raises(ValueError):
+        CELossKLDUniformGaussian(
+            args={"capacity_mode": "invalid_mode"},
+            run_dir=str(tmp_path / "invalid"),
+            verbose=False,
+        )
+
+
+@pytest.mark.unit
+def test_seed_and_config_resolver_ib_aliases():
+    """set_global_seed produces reproducible RNG state and ConfigResolver maps seed/capacity_mode."""
+    from collective_encoder.ce_run_base import set_global_seed
+    from collective_encoder.sweep.resolver import ConfigResolver
+
+    set_global_seed(123)
+    a_np = np.random.rand(4)
+    a_th = torch.rand(4)
+    set_global_seed(123)
+    b_np = np.random.rand(4)
+    b_th = torch.rand(4)
+    np.testing.assert_allclose(a_np, b_np)
+    torch.testing.assert_close(a_th, b_th)
+
+    base = {"network_args": {"beta": 0.01, "kld_args": {"kld_max_type": "Linear"}}}
+    resolved = ConfigResolver.apply_overrides(
+        base,
+        {
+            "seed": 7,
+            "capacity_mode": "burgess",
+            "kld_max_value": 2.5,
+            "kld_end_value": 3.0,
+            "kld_end_epoch": 200,
+        },
+    )
+    assert resolved["seed"] == 7
+    assert resolved["network_args"]["kld_args"]["capacity_mode"] == "burgess"
+    assert resolved["network_args"]["kld_args"]["kld_max_scheduler_args"]["value"] == 2.5
+    assert resolved["network_args"]["kld_args"]["kld_max_scheduler_args"]["end_value"] == 3.0
+    assert resolved["network_args"]["kld_args"]["kld_max_scheduler_args"]["end_epoch"] == 200
+
+
+@pytest.mark.unit
+def test_plotters_use_mu_latent_for_arbitrary_dims(tmp_path):
+    """DisentanglementPlotter and LatentCorrelationsPlotter evaluate mu_latent dynamically when use_mu_latent=True."""
+    from collective_encoder.testplotters.disentanglement import DisentanglementPlotter
+    from collective_encoder.testplotters.latent_correlations import LatentCorrelationsPlotter
+
+    rng = np.random.default_rng(7)
+    n = 300
+    f1 = rng.uniform(-np.pi, np.pi, n)
+    f2 = rng.uniform(-np.pi, np.pi, n)
+    # 3D mu_latent where LD_1=f1, LD_2=f2, LD_3=noise (uncorrelated)
+    mu_latent = np.column_stack([f1, f2, rng.normal(0, 0.01, n)])
+    # Noisy z_sample with strong artificial correlation and zero alignment with f1, f2
+    base_noise = rng.normal(0, 1, n)
+    z_sample = np.column_stack([
+        base_noise,
+        0.99 * base_noise + 0.01 * rng.normal(0, 1, n),
+        0.99 * base_noise + 0.01 * rng.normal(0, 1, n),
+    ])
+
+    dp = DisentanglementPlotter(
+        args={"name": "DIS", "use_mu_latent": True, "metrics": ["mig"], "num_models": 2},
+        run_dir=str(tmp_path / "dis"),
+        verbose=False,
+    )
+    dp.plot(data=None, latent=z_sample, pred=None, labels={"phi": f1, "psi": f2}, meta={"mu_latent": mu_latent})
+    assert dp.get_metrics()["DIS_mig"] > 0.7
+
+    lc = LatentCorrelationsPlotter(
+        args={"name": "LC", "use_mu_latent": True},
+        run_dir=str(tmp_path / "lc"),
+        verbose=False,
+    )
+    lc.plot(data=None, latent=z_sample, pred=None, labels={"phi": f1, "psi": f2}, meta={"mu_latent": mu_latent})
+    # mu_latent dims are uncorrelated (<< 0.99 from z_sample)
+    assert abs(lc.get_metrics()["LC_max"]) < 0.25

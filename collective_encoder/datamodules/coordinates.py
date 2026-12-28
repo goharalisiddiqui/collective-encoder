@@ -40,8 +40,10 @@ class CoordinatesDataModule(BaseDataModule):
           Default is ``False``.
         - ``sequential`` (bool, optional): Whether to split the dataset sequentially or
           randomly. Default is ``False``.
-        - ``max_datapoints`` (int, optional): Maximum number of frames to read from the
-          trajectory. Default is ``None`` (read all frames).
+        - ``stride`` (int, optional): Step size between consecutive sampled trajectory
+          frames (e.g., ``10`` takes every 10th frame). Default is ``1``.
+        - ``max_datapoints`` (int, optional): Maximum number of (post-stride) frames to
+          read from the trajectory. Default is ``None`` (read all available strided frames).
         - ``labeler_type`` (str, optional): Type of labeler to use. Default is ``None``.
         - ``labeler_args`` (dict of str to Any, optional): Arguments for the labeler.
           Default is ``{}``.
@@ -81,6 +83,7 @@ class CoordinatesDataModule(BaseDataModule):
         "labeler_args": None,
         "test_full_dataset": False,
         "sequential": False,
+        "stride": 1,
         "max_datapoints": None,
         "max_frames": None,  # Deprecated alias for max_datapoints
         "data_analysers": None,
@@ -113,10 +116,17 @@ class CoordinatesDataModule(BaseDataModule):
         if self.labeler_args is None:
             self.labeler_args = {}
 
+        if isinstance(self.stride, bool) or not isinstance(self.stride, int) or self.stride < 1:
+            self.raise_error(
+                f"'stride' must be a positive integer >= 1, got {self.stride!r}.",
+                ValueError,
+            )
+
         self._initialize_datareader()
 
+        strided_available = len(self._get_available_indices())
         if self.max_datapoints is None:
-            self.max_datapoints = self.datareader.get_total_datapoints()
+            self.max_datapoints = strided_available
 
         # Add test_full_dataset validation
         if self.test_size > 0 and self.test_full_dataset:
@@ -125,8 +135,8 @@ class CoordinatesDataModule(BaseDataModule):
         if self.max_datapoints < (self.train_size + self.validation_size + self.predict_size +
                          (0 if self.test_full_dataset else self.test_size)):
             raise ValueError(f"Not enough frames ({self.max_datapoints}) in trajectory "
-                f"for the requested dataset sizes (train: {self.train_size}, "
-                f"val: {self.validation_size}, test: {self.test_size})")
+                f"(stride={self.stride}) for the requested dataset sizes "
+                f"(train: {self.train_size}, val: {self.validation_size}, test: {self.test_size})")
 
         if self.test_full_dataset:
             self.test_size = self.max_datapoints
@@ -154,14 +164,32 @@ class CoordinatesDataModule(BaseDataModule):
         self.element_symbols = self.datareader.get_element_symbols()
         self.bonds = self.datareader.get_bonds()
 
+    def _get_available_indices(self) -> np.ndarray:
+        """
+        Return the strided array of available raw frame indices from the datareader.
+
+        Returns
+        -------
+        numpy.ndarray
+            1-D integer array of raw trajectory frame indices spaced by ``self.stride``.
+        """
+        total_available = self.datareader.get_total_datapoints()
+        return np.arange(0, total_available, self.stride, dtype=int)
+
     def _calculate_indices(self):
         """Calculate train, validation, and test indices based on split configuration."""
-        total_available = self.datareader.get_total_datapoints()
-        if self.max_datapoints > total_available:
-            raise ValueError(
-                f"max_datapoints ({self.max_datapoints}) exceeds total datapoints in trajectory "
-                f"({total_available})"
+        available_indices = self._get_available_indices()
+        if self.stride > 1:
+            self.log_info(
+                f"Using stride={self.stride}: {len(available_indices)} strided frames "
+                f"from {self.datareader.get_total_datapoints()} total frames."
             )
+        if self.max_datapoints > len(available_indices):
+            raise ValueError(
+                f"max_datapoints ({self.max_datapoints}) exceeds available datapoints "
+                f"({len(available_indices)}) in trajectory with stride={self.stride}"
+            )
+        self._index_pool = available_indices[:self.max_datapoints]
         if self.sequential:
             self.log_debug("Calculating sequential split indices...")
             self._calculate_sequential_indices()
@@ -177,35 +205,39 @@ class CoordinatesDataModule(BaseDataModule):
             required_size += self.test_size
         self.log_debug(f"Total required size (including test): {required_size}")
 
+        pool = self._index_pool
         start = random.randint(0, self.max_datapoints - required_size)
-        self.train_indices = np.arange(start, start + self.train_size)
+        self.train_indices = pool[start : start + self.train_size]
         if len(self.train_indices) > 0:
             self.log_info(f"Train indices: {self.train_indices[0]} - {self.train_indices[-1]}")
 
-        self.val_indices   = np.arange(start + self.train_size,
-                                        start + self.train_size + self.validation_size)
+        self.val_indices = pool[
+            start + self.train_size : start + self.train_size + self.validation_size
+        ]
         if len(self.val_indices) > 0:
             self.log_info(f"Validation indices: {self.val_indices[0]} - {self.val_indices[-1]}")
 
         if self.test_full_dataset:
-            self.test_indices = np.arange(self.max_datapoints)
+            self.test_indices = pool.copy()
         else:
-            self.test_indices  = np.arange(start + self.train_size + self.validation_size,
-                                            start + self.train_size + self.validation_size + self.test_size)
+            self.test_indices = pool[
+                start + self.train_size + self.validation_size :
+                start + self.train_size + self.validation_size + self.test_size
+            ]
         if len(self.test_indices) > 0:
             self.log_info(f"Test indices: {self.test_indices[0]} - {self.test_indices[-1]}")
 
         test_offset = 0 if self.test_full_dataset else self.test_size
-        self.predict_indices = np.arange(
-            start + self.train_size + self.validation_size + test_offset,
-            start + required_size,
-        )
+        self.predict_indices = pool[
+            start + self.train_size + self.validation_size + test_offset :
+            start + required_size
+        ]
         if len(self.predict_indices) > 0:
             self.log_info(f"Predict indices: {self.predict_indices[0]} - {self.predict_indices[-1]}")
 
     def _calculate_random_indices(self):
         """Calculate indices for random data splitting in O(N) time."""
-        all_indices = list(range(self.max_datapoints))
+        all_indices = self._index_pool.tolist()
         shuffled = all_indices.copy()
         random.shuffle(shuffled)
 

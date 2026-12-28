@@ -60,7 +60,7 @@ collective-encoder/
 │   ├── datamodules/                   # Lightning DataModules for different data modalities (Coordinates, COLVAR)
 │   ├── datareaders/                   # Data readers/parsers for raw formats (XTC, MD17, PLUMED) and processors
 │   ├── datasets/                      # Feature extraction layers (positions, distances, bond graphs, SOAP, COLVAR)
-│   ├── hyperparameter_optimization/   # Optuna integration for hyperparameter sweeps
+│   ├── sweep/                         # Optuna integration for hyperparameter sweeps
 │   ├── loggers/                       # Custom PyTorch Lightning loggers (CSVPlotLogger)
 │   ├── losses/                        # Loss functions and KLD schedulers for training
 │   ├── metrics/                       # Evaluation metrics for validation and testing

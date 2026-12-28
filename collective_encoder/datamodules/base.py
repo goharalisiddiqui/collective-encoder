@@ -37,6 +37,8 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
         - ``norm_type`` (str, optional): Normalization type, ``'standard'`` or ``'minmax'`` (default ``'standard'``).
         - ``num_workers`` (int, optional): Number of DataLoader worker processes (default ``1``).
         - ``persistent_workers`` (bool, optional): Whether to keep DataLoader worker processes alive across epochs when ``num_workers > 0`` (default ``True``).
+        - ``lag`` (int, optional): Non-negative time lag (in dataset frames) for predictive time-lagged training ``x_t -> x_{t+lag}``. Default ``0`` (standard static reconstruction). Requires a sequential split when ``lag > 0``.
+        - ``symmetric_lag`` (bool, optional): If ``True`` and ``lag > 0``, includes both forward ``(t -> t+lag)`` and backward ``(t+lag -> t)`` pairs in ``train_dataloader()`` for time-reversible equilibrium trajectories (default ``False``).
         - ``data_analysers`` (list of dict, optional): Analyser specifications run after data preparation (default ``None``).
     **kwargs : Any
         Additional runtime metadata keyword arguments forwarded to
@@ -60,6 +62,8 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
         'num_workers': 1,
         'persistent_workers': True,
         'drop_last': True,
+        'lag': 0,
+        'symmetric_lag': False,
         "data_analysers": None,
     }
 
@@ -106,6 +110,7 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
             predict_size=self.predict_size,
             predict_batch_size=self.predict_batch_size,
             num_workers=self.num_workers,
+            lag=self.lag,
         )
         if self.train_size + self.predict_size == 0:
             self.raise_error("At least one of train_size or predict_size must be greater than 0")
@@ -218,6 +223,68 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
             if self.predict_data is not None and len(self.predict_data) > 0:
                 analyser.write_data(self.predict_data, label="predict")
 
+    def _get_lag_settings(self):
+        """
+        Return validated ``(lag, symmetric_lag)`` settings for this DataModule.
+
+        Safe for older pickled checkpoints that do not define ``lag`` or
+        ``symmetric_lag`` attributes.
+
+        Returns
+        -------
+        tuple of (int, bool)
+            ``(lag, symmetric_lag)`` pair.
+
+        Raises
+        ------
+        ValueError
+            If ``lag`` is not a non-negative integer, or if ``lag > 0`` on a
+            non-sequential (randomly split) DataModule.
+        """
+        lag = getattr(self, "lag", 0)
+        if lag is None:
+            lag = 0
+        if isinstance(lag, bool) or not isinstance(lag, int) or lag < 0:
+            self.raise_error(
+                f"'lag' must be a non-negative integer >= 0, got {lag!r}.",
+                ValueError,
+            )
+        if lag > 0 and getattr(self, "sequential", True) is False:
+            self.raise_error(
+                "Time-lagged training (lag > 0) requires a sequential DataModule "
+                "split (sequential=True), because random splits destroy temporal ordering.",
+                ValueError,
+            )
+        symmetric_lag = bool(getattr(self, "symmetric_lag", False))
+        return lag, symmetric_lag
+
+    def _wrap_time_lagged(self, data, apply_symmetric: bool = False):
+        """
+        Wrap ``data`` in :class:`TimeLaggedDataset` when ``self.lag > 0``.
+
+        Parameters
+        ----------
+        data : torch.utils.data.Dataset
+            Base split dataset to optionally wrap.
+        apply_symmetric : bool, optional
+            Whether to honor ``self.symmetric_lag`` for this split (enabled for
+            training, disabled for validation/test). Default is ``False``.
+
+        Returns
+        -------
+        torch.utils.data.Dataset
+            ``data`` unchanged when ``lag == 0``, or a :class:`TimeLaggedDataset`.
+        """
+        lag, symmetric_lag = self._get_lag_settings()
+        if lag == 0:
+            return data
+        from collective_encoder.datasets.time_lagged import TimeLaggedDataset
+        return TimeLaggedDataset(
+            data,
+            lag=lag,
+            symmetric=(symmetric_lag and apply_symmetric),
+        )
+
     def _check_batch_sizes(self):
         """
         Default zero-valued optional batch sizes to their split sizes and validate bounds.
@@ -227,12 +294,48 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
         ValueError
             If any split's batch size exceeds the corresponding dataset split size.
         """
+        lag, symmetric_lag = self._get_lag_settings()
+
         if self.val_batch_size == 0:
             self.val_batch_size = self.validation_size
         if self.test_batch_size == 0:
             self.test_batch_size = self.test_size
         if self.predict_batch_size == 0:
             self.predict_batch_size = self.predict_size
+
+        if lag > 0:
+            if self.train_data is not None and len(self.train_data) > 0:
+                if lag >= len(self.train_data):
+                    self.raise_error(
+                        f"lag ({lag}) must be smaller than training split length ({len(self.train_data)})."
+                    )
+                eff_train = (len(self.train_data) - lag) * (2 if symmetric_lag else 1)
+                if self.batch_size > eff_train:
+                    self.raise_error(
+                        f"Batch size ({self.batch_size}) exceeds effective time-lagged training size ({eff_train})."
+                    )
+            if self.val_data is not None and len(self.val_data) > 0:
+                if lag >= len(self.val_data):
+                    self.raise_error(
+                        f"lag ({lag}) must be smaller than validation split length ({len(self.val_data)})."
+                    )
+                eff_val = len(self.val_data) - lag
+                if self.val_batch_size > eff_val and self.val_batch_size <= self.validation_size:
+                    self.log_info(
+                        f"Adjusting val_batch_size from {self.val_batch_size} to {eff_val} for lag={lag}."
+                    )
+                    self.val_batch_size = eff_val
+            if self.test_data is not None and len(self.test_data) > 0:
+                if lag >= len(self.test_data):
+                    self.raise_error(
+                        f"lag ({lag}) must be smaller than test split length ({len(self.test_data)})."
+                    )
+                eff_test = len(self.test_data) - lag
+                if self.test_batch_size > eff_test and self.test_batch_size <= self.test_size:
+                    self.log_info(
+                        f"Adjusting test_batch_size from {self.test_batch_size} to {eff_test} for lag={lag}."
+                    )
+                    self.test_batch_size = eff_test
 
         if self.train_size > 0 and self.batch_size > self.train_size:
             self.raise_error("Batch size must be less than or equal to the training size")
@@ -429,11 +532,13 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
         Returns
         -------
         torch.utils.data.DataLoader
-            Shuffled DataLoader over ``self.train_data``.
+            Shuffled DataLoader over ``self.train_data`` (wrapped in
+            :class:`TimeLaggedDataset` when ``lag > 0``).
         """
         use_drop_last = bool(getattr(self, "drop_last", True))
+        train_ds = self._wrap_time_lagged(self.train_data, apply_symmetric=True)
         return self.get_dataloader(
-            self.train_data, self.batch_size, shuffle=True, drop_last=use_drop_last
+            train_ds, self.batch_size, shuffle=True, drop_last=use_drop_last
         )
 
     def val_dataloader(self):
@@ -443,7 +548,8 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
         Returns
         -------
         torch.utils.data.DataLoader
-            Non-shuffled DataLoader over ``self.val_data``.
+            Non-shuffled DataLoader over ``self.val_data`` (wrapped in
+            :class:`TimeLaggedDataset` when ``lag > 0``).
 
         Raises
         ------
@@ -452,8 +558,9 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
         """
         if self.val_data is None or len(self.val_data) == 0:
             raise ValueError("Validation data is not available")
+        val_ds = self._wrap_time_lagged(self.val_data, apply_symmetric=False)
         return self.get_dataloader(
-            self.val_data, self.val_batch_size, shuffle=False, drop_last=False
+            val_ds, self.val_batch_size, shuffle=False, drop_last=False
         )
 
     def test_dataloader(self):
@@ -463,7 +570,8 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
         Returns
         -------
         torch.utils.data.DataLoader
-            Non-shuffled DataLoader over ``self.test_data``.
+            Non-shuffled DataLoader over ``self.test_data`` (wrapped in
+            :class:`TimeLaggedDataset` when ``lag > 0``).
 
         Raises
         ------
@@ -472,8 +580,9 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
         """
         if self.test_data is None or len(self.test_data) == 0:
             raise ValueError("Test data is not available")
+        test_ds = self._wrap_time_lagged(self.test_data, apply_symmetric=False)
         return self.get_dataloader(
-            self.test_data, self.test_batch_size, shuffle=False, drop_last=False
+            test_ds, self.test_batch_size, shuffle=False, drop_last=False
         )
 
     def predict_dataloader(self):

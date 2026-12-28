@@ -27,13 +27,24 @@ class BaseDataProcessor(CEModule, ABC):
         dataset_args: Dict[str, Any],
     ) -> Type[BaseDataset]:
         """
-        Return a dataset wrapper class for the processed data.
-        By default, it returns a simple wrapper that inherits from the provided dataset class.
-        """
-        class WrapperDataset(dataset_cls):
-            pass
+        Return a dataset class (or picklable wrapper subclass) for the processed data.
 
-        return WrapperDataset
+        By default, returns ``dataset_cls`` unchanged so instances remain picklable
+        when saving and loading a ``DataModule``.
+
+        Parameters
+        ----------
+        dataset_cls : Type[BaseDataset]
+            Base dataset class to wrap.
+        dataset_args : Dict[str, Any]
+            Configuration arguments for the dataset.
+
+        Returns
+        -------
+        Type[BaseDataset]
+            Dataset class (or subclass of ``dataset_cls``) to instantiate.
+        """
+        return dataset_cls
 
     def prepare_seq(self, seq: List[int]) -> List[int]:
         """

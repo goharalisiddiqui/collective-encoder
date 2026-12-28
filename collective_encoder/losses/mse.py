@@ -59,7 +59,11 @@ class CELossMSE(CELossBase):
         tuple
             (mse_loss, empty_dict).
         """
-        target = meta.get("inp_norm", inp) if isinstance(meta, dict) else inp
+        target = (
+            meta.get("target_norm", meta.get("inp_norm", inp))
+            if isinstance(meta, dict)
+            else inp
+        )
         pred = meta.get("output_norm", output) if isinstance(meta, dict) else output
         loss = self.mse(pred, target)
 

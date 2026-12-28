@@ -94,6 +94,37 @@ def _make_small_distances_dm(tmp_path: Path, fixtures: Dict[str, Any]):
     )
 
 
+def _make_small_lagged_distances_dm(tmp_path: Path, fixtures: Dict[str, Any]):
+    from collective_encoder.datamodules.coordinates import CoordinatesDataModule
+
+    pdb_path, xtc_path = fixtures["trajectory_files"]
+    metargs = _ensure_run_dir(tmp_path, "dm_dist_lagged")
+    return CoordinatesDataModule(
+        args={
+            "datareader_type": "COMPRESSED_TRAJECTORY",
+            "datareader_args": {
+                "topology_file": pdb_path,
+                "trajectory_file": xtc_path,
+                "topology_format": "PDB",
+                "parallel": False,
+            },
+            "dataset_type": "DISTANCES",
+            "labeler_type": "DISTANCE",
+            "labeler_args": {"selections": ["index 0 or index 5"]},
+            "train_size": 12,
+            "validation_size": 4,
+            "test_size": 4,
+            "batch_size": 8,
+            "val_batch_size": 4,
+            "test_batch_size": 4,
+            "num_workers": 0,
+            "sequential": True,
+            "lag": 1,
+        },
+        **metargs,
+    )
+
+
 def _make_small_bondgraph_dm(tmp_path: Path, fixtures: Dict[str, Any]):
     from collective_encoder.datamodules.coordinates import CoordinatesDataModule
 
@@ -685,6 +716,14 @@ def _build_loss(name: str) -> FactoryFn:
             )
             inp = coords.detach()
             output = coords
+        elif name == "CELossDeepTICA":
+            args = {}
+            h_t = torch.randn(8, 2, dtype=TENSOR_PRECISION, requires_grad=True)
+            h_lag = (
+                0.85 * h_t.detach() + 0.15 * torch.randn(8, 2, dtype=TENSOR_PRECISION)
+            ).requires_grad_(True)
+            meta["h_t"] = h_t
+            meta["h_lag"] = h_lag
         else:
             raise KeyError(f"Unhandled loss '{name}'")
 
@@ -798,6 +837,34 @@ def _build_model(name: str) -> FactoryFn:
                     "expected_batch_size": 4,
                     "expected_latent_dim": 2,
                     "is_graph": True,
+                },
+            )
+
+        if name in ("DeepTICA", "VDeepTICA"):
+            dm = _make_small_lagged_distances_dm(tmp_path, fx)
+            raw_args: Dict[str, Any] = {
+                "encoder_network": [8, 2],
+                "lrate": 1e-3,
+                "normIn": True,
+            }
+            if name == "VDeepTICA":
+                raw_args["beta"] = 1e-3
+            args = cls.extract_args_from_datamodule(dm, dict(raw_args))
+            inst = cls(args=args, **metargs)
+            inst.set_norm(dm)
+            batch = next(iter(dm.train_dataloader()))
+            return PluginContractContext(
+                instance=inst,
+                cls=cls,
+                valid_args=args,
+                init_kwargs=metargs,
+                extra={
+                    "datamodule": dm,
+                    "sample_batch": batch,
+                    "sample_x": batch[0],
+                    "expected_batch_size": int(batch[0].shape[0]),
+                    "expected_latent_dim": 2,
+                    "is_graph": False,
                 },
             )
 
@@ -1056,6 +1123,7 @@ CONTRACT_FACTORIES: Dict[Tuple[str, str], FactoryFn] = {
             "CELossKLDGaussianMixture",
             "CELossBondDeviation",
             "CELossSteric",
+            "CELossDeepTICA",
         ]
     },
     # metrics (6)
@@ -1074,6 +1142,8 @@ CONTRACT_FACTORIES: Dict[Tuple[str, str], FactoryFn] = {
             "DVAE",
             "sDVAE",
             "EDVAE",
+            "DeepTICA",
+            "VDeepTICA",
             "BGE",
             "PCA",
             "PCAEncoder",

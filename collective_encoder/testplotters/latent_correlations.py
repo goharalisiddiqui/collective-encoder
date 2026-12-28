@@ -31,11 +31,25 @@ class LatentCorrelationsPlotter(SimplePlotter):
     _OPTIONAL_ARGS.update({
         'name': 'LC',
         'correlation_type': 'spearman',
+        'use_mu_latent': False,
     })
 
     def plot(self, data, latent, pred, labels, meta) -> None:
+        # Optionally auto-select posterior mean mu_latent for probabilistic models
+        if (
+            getattr(self, "use_mu_latent", False)
+            and isinstance(meta, dict)
+            and "mu_latent" in meta
+        ):
+            if self.meta_selection is None:
+                arr = np.asarray(meta["mu_latent"])
+                n_dims = arr.shape[1] if arr.ndim >= 2 else 1
+                self.meta_selection = {
+                    f"LD_{i+1}_mean": ["mu_latent", i] for i in range(n_dims)
+                }
+
         # Automatically select all latent dimensions as LD_1, LD_2, ... if not specified
-        if self.latents_selection is None:
+        if self.latents_selection is None and self.meta_selection is None:
             if latent is not None:
                 if isinstance(latent, dict):
                     self.latents_selection = {k: k for k in latent.keys()}
@@ -46,14 +60,17 @@ class LatentCorrelationsPlotter(SimplePlotter):
             elif isinstance(meta, dict) and "mu_latent" in meta:
                 arr = np.asarray(meta["mu_latent"])
                 n_dims = arr.shape[1] if arr.ndim >= 2 else 1
-                if self.meta_selection is None:
-                    self.meta_selection = {f"LD_{i+1}": ["mu_latent", i] for i in range(n_dims)}
+                self.meta_selection = {f"LD_{i+1}": ["mu_latent", i] for i in range(n_dims)}
 
         # Automatically construct cross-correlation config if not specified
         name = getattr(self, "name", "LC") or "LC"
         corr_type = getattr(self, "correlation_type", "spearman")
         if not self.correlations:
-            if self.latents_selection is not None:
+            if self.meta_selection is not None and (
+                getattr(self, "use_mu_latent", False) or self.latents_selection is None
+            ):
+                dim_names = list(self.meta_selection.keys())
+            elif self.latents_selection is not None:
                 dim_names = list(self.latents_selection.keys())
             elif self.meta_selection is not None:
                 dim_names = list(self.meta_selection.keys())

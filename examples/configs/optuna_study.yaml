@@ -2,10 +2,10 @@
 # Optuna Hyperparameter Optimization & Sweep Configuration Template
 # ==============================================================================
 # This configuration file defines a complete hyperparameter optimization study
-# for training surrogate neural network models using `collective-encoder-optuna`.
+# for training surrogate neural network models using `collective-encoder-sweep`.
 #
 # Command to run:
-#   collective-encoder-optuna --config collective-encoder/examples/configs/optuna_study.yaml
+#   collective-encoder-sweep --config collective-encoder/examples/configs/optuna_study.yaml
 # ==============================================================================
 
 # ------------------------------------------------------------------------------

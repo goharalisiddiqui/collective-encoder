@@ -18,9 +18,9 @@ from collective_encoder.datareaders.processors.chunk import ChunkProcessor
 from collective_encoder.datareaders.processors.coarse_grain import CoarseGrainProcessor
 from collective_encoder.datasets.distances import DistancesDataset
 from collective_encoder.datasets.utils.bondgraph import build_template_graph
-from collective_encoder.hyperparameter_optimization.resolver import ConfigResolver
-from collective_encoder.hyperparameter_optimization.runner import _build_sampler
-from collective_encoder.hyperparameter_optimization.search_space import SearchSpace
+from collective_encoder.sweep.resolver import ConfigResolver
+from collective_encoder.sweep.runner import _build_sampler
+from collective_encoder.sweep.search_space import SearchSpace
 from collective_encoder.testplotters.transforms import (
     add_transformed as tp_add_transformed,
 )
@@ -219,3 +219,68 @@ def test_hpo_sampler_respects_explicit_tpe_and_resolver_preserves_model_args():
     assert resolved["model_args"]["existing"] is True
     assert resolved["model_args"]["network"] == [10, 8, 4]
     assert resolved["model_args"]["beta"] == 0.5
+
+
+@pytest.mark.unit
+def test_coordinates_datamodule_stride_sequential_and_random(tmp_path):
+    """CoordinatesDataModule applies stride to both sequential and random index pools."""
+    from types import SimpleNamespace
+
+    from collective_encoder.datamodules.coordinates import CoordinatesDataModule
+
+    dm = CoordinatesDataModule.__new__(CoordinatesDataModule)
+    dm.stride = 10
+    dm.max_datapoints = 10
+    dm.train_size = 5
+    dm.validation_size = 2
+    dm.test_size = 3
+    dm.predict_size = 0
+    dm.test_full_dataset = False
+    dm.sequential = True
+    dm.datareader = SimpleNamespace(get_total_datapoints=lambda: 101)
+    dm.log_info = lambda *a, **k: None
+    dm.log_debug = lambda *a, **k: None
+    dm.log_msg = lambda *a, **k: None
+
+    dm._calculate_indices()
+    np.testing.assert_array_equal(dm.train_indices, np.array([0, 10, 20, 30, 40]))
+    np.testing.assert_array_equal(dm.val_indices, np.array([50, 60]))
+    np.testing.assert_array_equal(dm.test_indices, np.array([70, 80, 90]))
+
+    # test_full_dataset with stride
+    dm.test_full_dataset = True
+    dm.test_size = 10
+    dm.train_size = 6
+    dm.validation_size = 4
+    dm._calculate_indices()
+    np.testing.assert_array_equal(dm.test_indices, np.arange(0, 100, 10))
+
+    # Random split with stride: all selected indices must be multiples of stride and disjoint
+    dm.sequential = False
+    dm.test_full_dataset = False
+    dm.train_size = 5
+    dm.validation_size = 2
+    dm.test_size = 3
+    dm._calculate_indices()
+    combined = list(dm.train_indices) + list(dm.val_indices) + list(dm.test_indices)
+    assert sorted(combined) == list(range(0, 100, 10))
+
+    # Exceeding strided available frames raises ValueError
+    dm.max_datapoints = 12
+    with pytest.raises(ValueError, match="stride=10"):
+        dm._calculate_indices()
+
+    # Invalid stride <= 0 or bool raises ValueError during __init__
+    for bad_stride in (0, -2, True):
+        with pytest.raises(ValueError, match="stride"):
+            CoordinatesDataModule(
+                args={
+                    "datareader_type": "COMPRESSED_TRAJECTORY",
+                    "dataset_type": "DISTANCES",
+                    "train_size": 2,
+                    "batch_size": 1,
+                    "stride": bad_stride,
+                },
+                run_dir=str(tmp_path),
+                verbose=False,
+            )

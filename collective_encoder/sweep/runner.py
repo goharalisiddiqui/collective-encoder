@@ -10,9 +10,9 @@ import yaml
 from gslibs.utils.common import recursive_update
 
 import collective_encoder.ce_run_base as crb
-from collective_encoder.hyperparameter_optimization.objective import OptunaObjective
-from collective_encoder.hyperparameter_optimization.search_space import SearchSpace
-from collective_encoder.hyperparameter_optimization.visualizer import (
+from collective_encoder.sweep.objective import OptunaObjective
+from collective_encoder.sweep.search_space import SearchSpace
+from collective_encoder.sweep.visualizer import (
     export_study_visualizations,
     launch_dashboard,
 )
@@ -20,7 +20,7 @@ from collective_encoder.hyperparameter_optimization.visualizer import (
 _log = logging.getLogger(__name__)
 
 _SETTINGS = {
-    "module": "optuna",
+    "module": "sweep",
 }
 
 
@@ -416,9 +416,9 @@ def parse_args():
 
 def main():
     """
-    Entry point for the ``collective-encoder-optuna`` CLI command.
+    Entry point for the ``collective-encoder-sweep`` CLI command.
 
-    Loads default and user Optuna configurations, applies CLI overrides,
+    Loads default and user sweep configurations, applies CLI overrides,
     dispatches ``--plot-only`` or ``--dashboard`` modes when requested, and
     otherwise prepares the study run directory and executes
     :class:`OptunaStudyRunner`.

@@ -324,6 +324,11 @@ class TrajectoryReaderBase(BaseDataReader, ABC):
 
             # Apply post-processors
             for processor in self.processors:
+                if (
+                    hasattr(processor, "should_apply_to_split")
+                    and not processor.should_apply_to_split(seq_idx)
+                ):
+                    continue
                 traj, label = processor.postprocess_seq(traj, label)
 
             if isinstance(label, list) and (len(label) == 0 or isinstance(label[0], dict)):

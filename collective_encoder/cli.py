@@ -79,21 +79,21 @@ def _run_test(args: argparse.Namespace) -> None:
         sys.argv = original_argv
 
 
-def _run_optuna(args: argparse.Namespace) -> None:
+def _run_sweep(args: argparse.Namespace) -> None:
     """
-    Execute the optuna hyperparameter optimization command.
+    Execute the hyperparameter sweep command.
 
     Parameters
     ----------
     args : argparse.Namespace
         Parsed command-line arguments.
     """
-    from collective_encoder.hyperparameter_optimization.runner import (
-        main as optuna_main,
+    from collective_encoder.sweep.runner import (
+        main as sweep_main,
     )
     original_argv = sys.argv.copy()
     try:
-        cmd = ['collective-encoder-optuna', '--config', args.config]
+        cmd = ['collective-encoder-sweep', '--config', args.config]
         if args.debug:
             cmd.append('--debug')
         if getattr(args, 'n_trials', None) is not None:
@@ -111,7 +111,7 @@ def _run_optuna(args: argparse.Namespace) -> None:
         if getattr(args, 'dashboard', False):
             cmd.append('--dashboard')
         sys.argv = cmd
-        optuna_main()
+        sweep_main()
     finally:
         sys.argv = original_argv
 
@@ -151,14 +151,14 @@ def main_test() -> None:
     _run_test(parser.parse_args())
 
 
-def main_optuna() -> None:
+def main_sweep() -> None:
     """
-    Entry point for the collective-encoder-optuna command.
+    Entry point for the collective-encoder-sweep command.
     """
-    from collective_encoder.hyperparameter_optimization.runner import (
-        main as optuna_main,
+    from collective_encoder.sweep.runner import (
+        main as sweep_main,
     )
-    optuna_main()
+    sweep_main()
 
 
 def main() -> None:
@@ -183,16 +183,16 @@ def main() -> None:
     _add_common_args(test_parser)
     test_parser.set_defaults(func=_run_test)
 
-    optuna_parser = subparsers.add_parser('optuna', help='Run hyperparameter study with Optuna')
-    _add_common_args(optuna_parser)
-    optuna_parser.add_argument('--n-trials', '-n', type=int, default=None, help='Number of trials')
-    optuna_parser.add_argument('--executor', type=str, choices=['local', 'slurm'], default=None, help='Execution backend')
-    optuna_parser.add_argument('--slurm-header-file', type=str, default=None, help='Slurm header file')
-    optuna_parser.add_argument('--slurm-poll-interval', type=int, default=None, help='Slurm poll interval in seconds')
-    optuna_parser.add_argument('--n-jobs', '-j', type=int, default=None, help='Number of parallel workers / Slurm jobs')
-    optuna_parser.add_argument('--plot-only', action='store_true', help='Generate plots without running trials')
-    optuna_parser.add_argument('--dashboard', action='store_true', help='Launch optuna-dashboard')
-    optuna_parser.set_defaults(func=_run_optuna)
+    sweep_parser = subparsers.add_parser('sweep', help='Run hyperparameter sweep study with Optuna')
+    _add_common_args(sweep_parser)
+    sweep_parser.add_argument('--n-trials', '-n', type=int, default=None, help='Number of trials')
+    sweep_parser.add_argument('--executor', type=str, choices=['local', 'slurm'], default=None, help='Execution backend')
+    sweep_parser.add_argument('--slurm-header-file', type=str, default=None, help='Slurm header file')
+    sweep_parser.add_argument('--slurm-poll-interval', type=int, default=None, help='Slurm poll interval in seconds')
+    sweep_parser.add_argument('--n-jobs', '-j', type=int, default=None, help='Number of parallel workers / Slurm jobs')
+    sweep_parser.add_argument('--plot-only', action='store_true', help='Generate plots without running trials')
+    sweep_parser.add_argument('--dashboard', action='store_true', help='Launch optuna-dashboard')
+    sweep_parser.set_defaults(func=_run_sweep)
 
     args = parser.parse_args()
 
