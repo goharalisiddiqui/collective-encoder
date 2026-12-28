@@ -63,8 +63,11 @@ def prepare_dmod(config_path: Optional[str] = None, debug: bool = False) -> None
                 "no analysis was executed and datamodule.pth was not re-saved."
             )
 
+        clean_config = {
+            k: v for k, v in config.items() if k != "_explicit_config_keys"
+        }
         with open(os.path.join(run_dir, "config.yaml"), 'w') as f:
-            yaml.dump({**config, **metargs}, f)
+            yaml.safe_dump({**clean_config, **metargs}, f, sort_keys=False)
     finally:
         torch.set_default_dtype(prev_default_dtype)
 

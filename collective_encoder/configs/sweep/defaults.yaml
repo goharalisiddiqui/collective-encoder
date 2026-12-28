@@ -1,7 +1,7 @@
 outpath: "./train_runs/hpo"
 outfolder: "sweep"
 nexp: 1
-overwrite: True
+overwrite: False
 output_to_file: True
 verbose: True
 

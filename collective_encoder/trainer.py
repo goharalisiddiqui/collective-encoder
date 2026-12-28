@@ -1,4 +1,6 @@
+import contextlib
 import copy
+import inspect
 import logging
 import os
 import shutil
@@ -117,9 +119,12 @@ def _log_run_config_to_wandb(
     """
     run_config_file = os.path.join(run_dir, "run_config.yaml")
     has_config_file = os.path.isfile(run_config_file)
+    clean_config = {
+        k: v for k, v in config.items() if k != "_explicit_config_keys"
+    }
     for wb_logger in wandb_loggers:
         try:
-            wb_logger.log_hyperparams(copy.deepcopy(config))
+            wb_logger.log_hyperparams(copy.deepcopy(clean_config))
         except Exception as e:
             _log.warning(f"Could not log run config hyperparameters to W&B: {e}")
         if has_config_file:
@@ -255,6 +260,7 @@ def _run_training_experiment_with_precision(
     test_results = {}
     best_val_loss = float('inf')
     best_checkpoint_path = ""
+    ema_callback: Optional[EMACallback] = None
 
     ##################################
     # Training / Fitting the Model
@@ -326,7 +332,8 @@ def _run_training_experiment_with_precision(
         # so EMA weights are active during validation checkpointing)
         if config.get('ema', False):
             ema_args = config.get('ema_args', None) or {}
-            callbacks.append(EMACallback(**ema_args))
+            ema_callback = EMACallback(**ema_args)
+            callbacks.append(ema_callback)
 
         trainargs["callbacks"] = callbacks
 
@@ -443,54 +450,80 @@ def _run_training_experiment_with_precision(
 
         base_dataset = dm.get_any_dataset() if hasattr(dm, "get_any_dataset") else dm.get_dataset()
         dataprocessor = base_dataset.get_metatomic_dataprocessor()
-        metamodel = model.get_metatomic_model()
-        metatomic_model = MetatomicCV(dataprocessor, metamodel)
-        meta_cfg = config.get('metatomic_metadata') or {}
-        metadata = ModelMetadata(
-            name=meta_cfg.get('name', 'unknown'),
-            description=meta_cfg.get('description', 'unknown'),
-            authors=meta_cfg.get('authors', []),
-            references=meta_cfg.get('references', {}),
+        ema_ctx = (
+            ema_callback.use_ema_weights(model)
+            if ema_callback is not None and isinstance(model, pl.LightningModule)
+            else contextlib.nullcontext()
         )
-        mta_dtype = "float32" if model_dtype == torch.float32 else "float64"
-        capabilities = ModelCapabilities(
-            outputs=metamodel.get_metatomic_outputs(),
-            atomic_types=dataprocessor.get_atomic_types(),
-            interaction_range=dataprocessor.get_interaction_range(),
-            length_unit=dataprocessor.get_length_unit(),
-            supported_devices=["cpu", "cuda"],
-            dtype=mta_dtype,
+        # Metatomic supports float32 and float64; export bf16-true models in float32
+        export_dtype = (
+            torch.float32
+            if model_dtype in (torch.float32, torch.bfloat16)
+            else torch.float64
         )
-        metatomic_module = AtomisticModel(
-            module=metatomic_model.eval(),
-            metadata=metadata,
-            capabilities=capabilities,
-        )
-        fake_systems = (
-            dm.get_fake_systems()
-            if hasattr(dm, "get_fake_systems")
-            else base_dataset.get_fake_systems()
-        )
-        fake_options = ModelEvaluationOptions(
-            length_unit=dataprocessor.get_length_unit(),
-            outputs=metamodel.get_metatomic_outputs(),
-            selected_atoms=None,
-        )
-        try:
-            print("Running sanity check of the metatomic model...")
-            with torch.no_grad():
-                _ = metatomic_module(fake_systems, fake_options, False)
-        except Exception as e:
-            raise RuntimeError("metatomic model failed the sanity check: " + str(e))
+        mta_dtype = "float32" if export_dtype == torch.float32 else "float64"
 
-        print("metatomic model passed the sanity check.\nSerializing the model...")
-        metatomic_model_file = os.path.join(run_dir, "metatomic_model.pt")
-        metatomic_extension_directory = os.path.join(run_dir, "metatomic_extensions")
-        metatomic_module.save(
-            metatomic_model_file,
-            collect_extensions=metatomic_extension_directory
-        )
-        print(f"@@ metatomic model saved as: {metatomic_model_file}")
+        with ema_ctx:
+            metamodel = model.get_metatomic_model()
+            metatomic_model = MetatomicCV(dataprocessor, metamodel)
+            if model_dtype == torch.bfloat16:
+                metatomic_model = metatomic_model.to(dtype=export_dtype)
+            meta_cfg = config.get('metatomic_metadata') or {}
+            metadata = ModelMetadata(
+                name=meta_cfg.get('name', 'unknown'),
+                description=meta_cfg.get('description', 'unknown'),
+                authors=meta_cfg.get('authors', []),
+                references=meta_cfg.get('references', {}),
+            )
+            capabilities = ModelCapabilities(
+                outputs=metamodel.get_metatomic_outputs(),
+                atomic_types=dataprocessor.get_atomic_types(),
+                interaction_range=dataprocessor.get_interaction_range(),
+                length_unit=dataprocessor.get_length_unit(),
+                supported_devices=["cpu", "cuda"],
+                dtype=mta_dtype,
+            )
+            metatomic_module = AtomisticModel(
+                module=metatomic_model.eval(),
+                metadata=metadata,
+                capabilities=capabilities,
+            )
+            fake_systems_fn = (
+                dm.get_fake_systems
+                if hasattr(dm, "get_fake_systems")
+                else base_dataset.get_fake_systems
+            )
+            prev_mta_dtype = torch.get_default_dtype()
+            torch.set_default_dtype(export_dtype)
+            try:
+                sig = inspect.signature(fake_systems_fn)
+                if "dtype" in sig.parameters:
+                    fake_systems = fake_systems_fn(dtype=export_dtype)
+                else:
+                    fake_systems = fake_systems_fn()
+            finally:
+                torch.set_default_dtype(prev_mta_dtype)
+
+            fake_options = ModelEvaluationOptions(
+                length_unit=dataprocessor.get_length_unit(),
+                outputs=metamodel.get_metatomic_outputs(),
+                selected_atoms=None,
+            )
+            try:
+                print("Running sanity check of the metatomic model...")
+                with torch.no_grad():
+                    _ = metatomic_module(fake_systems, fake_options, False)
+            except Exception as e:
+                raise RuntimeError("metatomic model failed the sanity check: " + str(e))
+
+            print("metatomic model passed the sanity check.\nSerializing the model...")
+            metatomic_model_file = os.path.join(run_dir, "metatomic_model.pt")
+            metatomic_extension_directory = os.path.join(run_dir, "metatomic_extensions")
+            metatomic_module.save(
+                metatomic_model_file,
+                collect_extensions=metatomic_extension_directory
+            )
+            print(f"@@ metatomic model saved as: {metatomic_model_file}")
 
     def _to_serializable(val):
         if isinstance(val, np.ndarray):

@@ -59,12 +59,22 @@ class CENetBase(CEModelBase, pl.LightningModule, ABC):
         pl.LightningModule.__init__(self)
         CEModelBase.__init__(self, args=args, **kwargs)
 
-        self.losses = {
+        self.losses = torch.nn.ModuleDict({
             "loss": CELossMSE({}, **kwargs),
-        }
+        })
         self.metrics = {
             "mae": CEMetricMAE({}, **kwargs),
         }
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if (
+            name == "losses"
+            and isinstance(value, dict)
+            and not isinstance(value, torch.nn.ModuleDict)
+            and all(isinstance(v, torch.nn.Module) for v in value.values())
+        ):
+            value = torch.nn.ModuleDict(value)
+        super().__setattr__(name, value)
 
     # ------------------------------------------------------------------
     # Optimizer and Scheduler Configuration
@@ -374,7 +384,7 @@ class CENetBase(CEModelBase, pl.LightningModule, ABC):
             self.log_msg("  LR warmup          = Disabled")
         trainer = getattr(self, "_trainer", None)
         if trainer is not None:
-            self.log_msg(f"  Precision          = {trainer.precision} (model_dtype={self.dtype})")
+            self.log_msg(f"  Precision          = {trainer.precision} (model_dtype={self._get_model_dtype()})")
             self.log_msg(f"  Accumulate grads   = {trainer.accumulate_grad_batches}")
             dm = getattr(trainer, "datamodule", None)
             if dm is not None and int(getattr(dm, "lag", 0) or 0) > 0:
@@ -476,7 +486,7 @@ class CENetBase(CEModelBase, pl.LightningModule, ABC):
             data, _, _ = self._unpack_batch(batch)
         else:
             data = batch
-        target_dtype = self.dtype
+        target_dtype = self._get_model_dtype()
         if isinstance(target_dtype, torch.dtype) and target_dtype.is_floating_point:
             data = self._cast_floating_tensors(data, target_dtype)
         return self.forward(data)
@@ -605,7 +615,7 @@ class CENetBase(CEModelBase, pl.LightningModule, ABC):
         """
         data, labels, target = self._unpack_batch(batch)
         is_lagged = target is not data
-        target_dtype = self.dtype
+        target_dtype = self._get_model_dtype()
         if isinstance(target_dtype, torch.dtype) and target_dtype.is_floating_point:
             data = self._cast_floating_tensors(data, target_dtype)
             labels = self._cast_floating_tensors(labels, target_dtype)
@@ -635,7 +645,7 @@ class CENetBase(CEModelBase, pl.LightningModule, ABC):
         if stage == "test":
             if len(self.test_plotters) > 0:
                 self._plot_test_batch(data, latent, output, labels, meta)
-            return metrics.get("mae", torch.tensor(0.0, device=self.device, dtype=self.dtype))
+            return metrics.get("mae", torch.tensor(0.0, device=self.device, dtype=target_dtype))
 
         losses = self._multiple_calculate(data, latent, output, labels, meta,
                                         self.losses, stage, batch_size)

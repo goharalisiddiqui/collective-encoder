@@ -96,8 +96,12 @@ def _run_sweep(args: argparse.Namespace) -> None:
         cmd = ['collective-encoder-sweep', '--config', args.config]
         if args.debug:
             cmd.append('--debug')
+        if getattr(args, 'base_train_config', None) is not None:
+            cmd.extend(['--base-train-config', str(args.base_train_config)])
         if getattr(args, 'n_trials', None) is not None:
             cmd.extend(['--n-trials', str(args.n_trials)])
+        if getattr(args, 'timeout', None) is not None:
+            cmd.extend(['--timeout', str(args.timeout)])
         if getattr(args, 'executor', None) is not None:
             cmd.extend(['--executor', str(args.executor)])
         if getattr(args, 'slurm_header_file', None) is not None:
@@ -106,10 +110,14 @@ def _run_sweep(args: argparse.Namespace) -> None:
             cmd.extend(['--slurm-poll-interval', str(args.slurm_poll_interval)])
         if getattr(args, 'n_jobs', None) is not None:
             cmd.extend(['--n-jobs', str(args.n_jobs)])
+        if getattr(args, 'storage', None) is not None:
+            cmd.extend(['--storage', str(args.storage)])
         if getattr(args, 'plot_only', False):
             cmd.append('--plot-only')
         if getattr(args, 'dashboard', False):
             cmd.append('--dashboard')
+        if getattr(args, 'port', None) is not None:
+            cmd.extend(['--port', str(args.port)])
         sys.argv = cmd
         sweep_main()
     finally:
@@ -185,13 +193,17 @@ def main() -> None:
 
     sweep_parser = subparsers.add_parser('sweep', help='Run hyperparameter sweep study with Optuna')
     _add_common_args(sweep_parser)
+    sweep_parser.add_argument('--base-train-config', type=str, default=None, help='Override path to baseline training YAML config')
     sweep_parser.add_argument('--n-trials', '-n', type=int, default=None, help='Number of trials')
+    sweep_parser.add_argument('--timeout', type=int, default=None, help='Maximum execution time in seconds')
     sweep_parser.add_argument('--executor', type=str, choices=['local', 'slurm'], default=None, help='Execution backend')
     sweep_parser.add_argument('--slurm-header-file', type=str, default=None, help='Slurm header file')
     sweep_parser.add_argument('--slurm-poll-interval', type=int, default=None, help='Slurm poll interval in seconds')
     sweep_parser.add_argument('--n-jobs', '-j', type=int, default=None, help='Number of parallel workers / Slurm jobs')
+    sweep_parser.add_argument('--storage', type=str, default=None, help='Override database storage URI (e.g. sqlite:///study.db)')
     sweep_parser.add_argument('--plot-only', action='store_true', help='Generate plots without running trials')
     sweep_parser.add_argument('--dashboard', action='store_true', help='Launch optuna-dashboard')
+    sweep_parser.add_argument('--port', type=int, default=8080, help='Port for optuna-dashboard')
     sweep_parser.set_defaults(func=_run_sweep)
 
     args = parser.parse_args()

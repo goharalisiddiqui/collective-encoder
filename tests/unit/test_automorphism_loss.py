@@ -447,37 +447,43 @@ def test_benzene_automorphism_loss_breaks_orbit_average_collapse() -> None:
                 "use_atom_id_embedding": True,
             },
         }
-        model = BondGraphEncoderDecoder(args=args)
+        model = BondGraphEncoderDecoder(args=args).float()
         opt = torch.optim.AdamW(model.parameters(), lr=5e-3)
-        model.train()
-        for _ in range(220):
-            opt.zero_grad()
-            loss = model.training_step(batch, 0)
-            loss.backward()
-            opt.step()
+        batch_f32 = model._cast_floating_tensors(batch.clone(), torch.float32)
+        prev_threads = torch.get_num_threads()
+        torch.set_num_threads(1)
+        try:
+            model.train()
+            for _ in range(220):
+                opt.zero_grad()
+                loss = model.training_step(batch_f32, 0)
+                loss.backward()
+                opt.step()
 
-        model.eval()
-        aligner = AutomorphismAligner(
-            template_data=tmpl,
-            label_indices=lbl_idx,
-            out_labels=model.out_labels,
-        )
-        elem_fns = {
-            k: torch.nn.SmoothL1Loss(reduction="none", beta=0.05)
-            for k in model.out_labels
-        }
-        with torch.no_grad():
-            data, labels = model._batch_split(batch)
-            out, _, meta = model(data)
-            aligned, _ = aligner.align_targets(
-                output=out,
-                labels=labels,
-                species_id=meta.get("species_id"),
-                per_key_elem_loss_fns=elem_fns,
-                key_weights=[1.0, 0.5, 0.2, 0.2],
+            model.eval()
+            aligner = AutomorphismAligner(
+                template_data=tmpl,
+                label_indices=lbl_idx,
+                out_labels=model.out_labels,
             )
-            bond_mae = (out["bond_dist"] - aligned["bond_dist"]).abs().mean().item()
-            ring_cc_std = out["bond_dist"][:, :6].std(dim=1).mean().item()
+            elem_fns = {
+                k: torch.nn.SmoothL1Loss(reduction="none", beta=0.05)
+                for k in model.out_labels
+            }
+            with torch.no_grad():
+                data, labels = model._batch_split(batch_f32)
+                out, _, meta = model(data)
+                aligned, _ = aligner.align_targets(
+                    output=out,
+                    labels=labels,
+                    species_id=meta.get("species_id"),
+                    per_key_elem_loss_fns=elem_fns,
+                    key_weights=[1.0, 0.5, 0.2, 0.2],
+                )
+                bond_mae = (out["bond_dist"] - aligned["bond_dist"]).abs().mean().item()
+                ring_cc_std = out["bond_dist"][:, :6].std(dim=1).mean().item()
+        finally:
+            torch.set_num_threads(prev_threads)
         return bond_mae, ring_cc_std
 
     baseline_mae, baseline_cc_std = _train_and_eval_bond_mae(use_automorphism=False)

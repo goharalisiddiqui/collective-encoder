@@ -9,3 +9,7 @@ This module integrates Optuna for automated hyperparameter sweeps (`collective-e
 - **`OptunaStudyRunner`**: Manages the Optuna study lifecycle, handling creation, database storage, running optimization loops, and saving results.
 - **`ConfigResolver`**: A utility class to substitute trial parameters into the base YAML configuration dynamically (including domain aliases such as `latent_dim`, `beta`, `kld_max_value`, `kld_end_value`, `kld_end_epoch`, `capacity_mode`, `seed`, `lrate`, `weight_decay`, `batch_size`, `lag`, `symmetric_lag`).
 - **`Visualizer`**: Provides functions to generate standard Optuna plots (optimization history, parameter importances) and export them to disk or launch interactive dashboards.
+
+## Configuration Defaults
+
+Default sweep settings are defined in `collective_encoder/configs/sweep/defaults.yaml` (including non-destructive `overwrite: False` by default so existing studies are resumed unless explicitly overwritten).

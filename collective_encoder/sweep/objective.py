@@ -328,6 +328,7 @@ class OptunaObjective:
         trial_config["nexp"] = trial_nexp
         trial_config["overwrite"] = True
         trial_config["output_to_file"] = self.trial_output_to_file
+        trial_config["preserve_run_dir"] = True
         if self.debug:
             trial_config["debug"] = True
 
@@ -380,12 +381,23 @@ class OptunaObjective:
         from gslibs.utils.common import recursive_update
         recursive_update(merged_config, copy.deepcopy(trial_config))
 
-        config, metargs = crb.prepare_from_config(
-            merged_config,
-            settings=trainer_settings,
-            debug=self.debug,
-        )
+        orig_stdout = sys.stdout
+        orig_stderr = sys.stderr
         try:
+            config, metargs = crb.prepare_from_config(
+                merged_config,
+                settings=trainer_settings,
+                debug=self.debug,
+                explicit_keys=set(trial_config.keys()),
+                preserve_run_dir=True,
+            )
+            run_dir = metargs["run_dir"]
+            config_to_save = {
+                k: v for k, v in config.items() if k != "_explicit_config_keys"
+            }
+            with open(os.path.join(run_dir, "run_config.yaml"), "w") as f:
+                yaml.safe_dump(config_to_save, f, sort_keys=False)
+
             results = run_training_experiment(
                 config=config,
                 metargs=metargs,
@@ -398,6 +410,21 @@ class OptunaObjective:
         except Exception as e:
             _log.error(f"Trial {trial.number} failed locally with error: {e}", exc_info=True)
             raise e
+        finally:
+            cur_stdout = sys.stdout
+            cur_stderr = sys.stderr
+            sys.stdout = orig_stdout
+            sys.stderr = orig_stderr
+            for stream in {cur_stdout, cur_stderr}:
+                if stream is not None and stream not in (orig_stdout, orig_stderr):
+                    try:
+                        stream.flush()
+                    except Exception:
+                        pass
+                    try:
+                        stream.close()
+                    except Exception:
+                        pass
 
     def _run_via_slurm(self, trial: optuna.Trial, trial_config: Dict[str, Any], trial_run_dir: str) -> Dict[str, Any]:
         """

@@ -106,7 +106,7 @@ class BondGraphDecoder(nn.Module):
         rbf_min: float = 0.0,
         rbf_max: float = 4.0,
         rbf_gamma: float = 10.0,
-        out_labels: List[str] = ['bond_dist', 'angle', 'dihedral_cos', 'dihedral_sin'],
+        out_labels: Optional[List[str]] = None,
         dtype=TENSOR_PRECISION,
         species_templates: Optional[Dict[int, Any]] = None,
         species_label_indices: Optional[Dict[int, tuple]] = None,
@@ -193,7 +193,11 @@ class BondGraphDecoder(nn.Module):
             'rbf_centers', torch.linspace(rbf_min, rbf_max, rbf_dim, dtype=dtype)
         )
         self.rbf_gamma = rbf_gamma
-        self.out_labels = out_labels
+        self.out_labels = (
+            list(out_labels)
+            if out_labels is not None
+            else ['bond_dist', 'angle', 'dihedral_cos', 'dihedral_sin']
+        )
         self.dtype = dtype
         self.norm_type = norm_type
         self.activation_name = activation

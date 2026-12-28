@@ -381,6 +381,24 @@ class ExternalDatasetReaderBase(TrajectoryReaderBase, ABC):
         """
         return sum(m["n_frames"] for m in self.molecules_data)
 
+    def get_total_datapoints(self) -> int:
+        """
+        Return the total number of valid datapoints across all loaded molecules,
+        applying processor datapoint adjustments independently per molecule.
+
+        Returns
+        -------
+        int
+            Total valid datapoint count across all configured molecules.
+        """
+        total = 0
+        for m in self.molecules_data:
+            mol_total = int(m["n_frames"])
+            for processor in self.get_processors():
+                mol_total = processor.adjust_total_datapoints(mol_total)
+            total += max(0, mol_total)
+        return total
+
     def release_memory(self) -> None:
         super().release_memory()
         self.raw_data = None
@@ -703,6 +721,7 @@ class ExternalDatasetReaderBase(TrajectoryReaderBase, ABC):
         )
 
         trajs, labels = (), ()
+        self.last_split_frame_positions: List[np.ndarray] = []
         for seq_idx, raw_seq in enumerate(
             tqdm(
                 indices,
@@ -721,6 +740,7 @@ class ExternalDatasetReaderBase(TrajectoryReaderBase, ABC):
                 self.log_debug(f"Sequence {seq_idx} is empty; skipping read.")
                 trajs += ([],)
                 labels += (collate_frame_label_dicts([], self.label_list),)
+                self.last_split_frame_positions.append(np.zeros((0,), dtype=int))
                 continue
 
             # Resolve all (mol_idx, local_frame_idx) pairs for this split up front
@@ -731,19 +751,29 @@ class ExternalDatasetReaderBase(TrajectoryReaderBase, ABC):
             global_pos = 0
 
             mol_valid_counts = [
-                max(1, m["n_frames"] - seq_span + 1) for m in self.molecules_data
+                max(0, m["n_frames"] - seq_span + 1) for m in self.molecules_data
             ]
             cum_valid = np.cumsum([0] + mol_valid_counts)
             total_valid = int(cum_valid[-1])
+            if total_valid <= 0:
+                self.raise_error(
+                    f"No valid datapoints available across molecules for processor span {seq_span}."
+                )
 
             for raw_idx in raw_seq_list:
+                idx_int = int(raw_idx)
+                if idx_int < 0 or idx_int >= total_valid:
+                    self.raise_error(
+                        f"Requested datapoint index {idx_int} is out of bounds for "
+                        f"total_valid={total_valid} (per-molecule valid counts: {mol_valid_counts}).",
+                        IndexError,
+                    )
                 if n_molecules == 1:
                     mol_idx = 0
-                    local_start = int(raw_idx) % mol_valid_counts[0]
+                    local_start = idx_int
                 else:
-                    mapped_idx = int(raw_idx) % total_valid
-                    mol_idx = int(np.searchsorted(cum_valid, mapped_idx, side="right") - 1)
-                    local_start = int(mapped_idx - cum_valid[mol_idx])
+                    mol_idx = int(np.searchsorted(cum_valid, idx_int, side="right") - 1)
+                    local_start = int(idx_int - cum_valid[mol_idx])
                 mol_info = self.molecules_data[mol_idx]
 
                 expanded_local = [local_start]
@@ -836,10 +866,22 @@ class ExternalDatasetReaderBase(TrajectoryReaderBase, ABC):
                 idx=seq_idx,
             )
 
+            split_positions = np.arange(len(split_traj), dtype=int)
             for processor in self.processors:
+                if (
+                    hasattr(processor, "should_apply_to_split")
+                    and not processor.should_apply_to_split(seq_idx)
+                ):
+                    continue
                 split_traj, split_label = processor.postprocess_seq(
                     split_traj, split_label
                 )
+                mask = getattr(processor, "last_mask", None)
+                if mask is not None and len(mask) == len(split_positions):
+                    split_positions = split_positions[np.asarray(mask, dtype=bool)]
+                elif len(split_traj) != len(split_positions):
+                    split_positions = np.arange(len(split_traj), dtype=int)
+            self.last_split_frame_positions.append(split_positions)
 
             if isinstance(split_label, list) and (
                 len(split_label) == 0 or isinstance(split_label[0], dict)

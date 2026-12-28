@@ -137,8 +137,8 @@ class CELossMSEDict(CELossBase):
             loss_fn = self._per_key_loss_fns[key]
 
             has_valid = True
-            if torch.isnan(lbl_t).any() or torch.isnan(out_t).any():
-                valid = ~torch.isnan(lbl_t) & ~torch.isnan(out_t)
+            if torch.isnan(lbl_t).any():
+                valid = ~torch.isnan(lbl_t)
                 if valid.any():
                     raw_loss = loss_fn(out_t[valid], lbl_t[valid])
                 else:

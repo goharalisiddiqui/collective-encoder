@@ -30,8 +30,11 @@ def dihedral(p0: np.ndarray, p1: np.ndarray, p2: np.ndarray, p3: np.ndarray) -> 
     b0 = p0 - p1
     b1 = p2 - p1
     b2 = p3 - p2
-    # Normalize b1 so that projection works correctly
-    b1n = b1 / np.linalg.norm(b1)
+    # Normalize b1 so that projection works correctly (guard zero-length bond)
+    b1_norm = float(np.linalg.norm(b1))
+    if b1_norm == 0.0:
+        return 0.0
+    b1n = b1 / b1_norm
     v = b0 - np.dot(b0, b1n) * b1n
     w = b2 - np.dot(b2, b1n) * b1n
     x = np.dot(v, w)
@@ -412,12 +415,15 @@ def compute_bondgraph_fast(
         b0 = pos[plan["tor_i"]] - pos[plan["tor_j"]]
         b1 = pos[plan["tor_k"]] - pos[plan["tor_j"]]
         b2 = pos[plan["tor_l"]] - pos[plan["tor_k"]]
-        b1n = b1 / np.linalg.norm(b1, axis=1, keepdims=True)
+        b1_norm = np.linalg.norm(b1, axis=1, keepdims=True)
+        zero_b1 = b1_norm[:, 0] == 0.0
+        safe_b1_norm = np.where(b1_norm == 0.0, 1.0, b1_norm)
+        b1n = b1 / safe_b1_norm
         v = b0 - np.einsum("ij,ij->i", b0, b1n)[:, None] * b1n
         w = b2 - np.einsum("ij,ij->i", b2, b1n)[:, None] * b1n
         x_t = np.einsum("ij,ij->i", v, w)
         y_t = np.einsum("ij,ij->i", np.cross(b1n, v), w)
-        dihed = np.arctan2(y_t, x_t)
+        dihed = np.where(zero_b1, 0.0, np.arctan2(y_t, x_t))
         cos_t = np.cos(dihed)
         sin_t = np.sin(dihed)
         tor_slice = edge_attr_np[2 * n_ang :]

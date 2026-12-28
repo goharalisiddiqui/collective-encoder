@@ -24,6 +24,7 @@ class CEMetricMAEDict(CEMetricBase):
         Additional keyword arguments.
     """
     _IDENTIFIER = "CEMetricMAEDict"
+    _REQUIRES_OUTPUT = True
     _REQUIRED_ARGS = ['keys']
     _OPTIONAL_ARGS = {
         'reduction': 'mean',
@@ -63,13 +64,13 @@ class CEMetricMAEDict(CEMetricBase):
             out_t = output[key]
             lbl_t = labels[key]
             if lbl_t.numel() == 0:
-                mae[key + '_mae'] = torch.tensor(0.0, device=out_t.device)
-            elif torch.isnan(lbl_t).any() or torch.isnan(out_t).any():
-                valid = ~torch.isnan(lbl_t) & ~torch.isnan(out_t)
+                mae[key + '_mae'] = torch.tensor(0.0, device=out_t.device, dtype=out_t.dtype)
+            elif torch.isnan(lbl_t).any():
+                valid = ~torch.isnan(lbl_t)
                 if valid.any():
                     mae[key + '_mae'] = F.l1_loss(out_t[valid], lbl_t[valid], reduction=self.reduction)
                 else:
-                    mae[key + '_mae'] = torch.tensor(0.0, device=out_t.device)
+                    mae[key + '_mae'] = torch.tensor(0.0, device=out_t.device, dtype=out_t.dtype)
             else:
                 mae[key + '_mae'] = F.l1_loss(out_t, lbl_t, reduction=self.reduction)
 

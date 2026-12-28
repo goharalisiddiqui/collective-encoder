@@ -1,4 +1,4 @@
-from typing import Any, Dict, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 import numpy as np
 import torch
@@ -59,10 +59,10 @@ class VAE(AEBase):
                 self.kld_args = {}
             self.kld_args['latent_dim'] = self.latent_dim
 
-        self.losses = {
+        self.losses = torch.nn.ModuleDict({
             "rec_loss": CELossNLL({}, **kwargs),
             "reg_loss": create_kld_loss(self.kld_type, self.kld_args, **kwargs),
-        }
+        })
         if self.use_bond_deviation_loss:
             self.losses["bond_deviation_loss"] = CELossBondDeviation({
                 "atomic_numbers": self.atomic_numbers,
@@ -216,8 +216,8 @@ try:
         def __init__(self,
                     encoder: torch.nn.Module,
                     normIn: bool = False,
-                    dmean: torch.Tensor = torch.zeros(1),
-                    drange: torch.Tensor = torch.ones(1),
+                    dmean: Optional[torch.Tensor] = None,
+                    drange: Optional[torch.Tensor] = None,
                     ):
             """
             Initialize the Metatomic VAE inference wrapper.
@@ -230,18 +230,18 @@ try:
                 Whether to normalize inputs before encoding, by default
                 ``False``.
             dmean : torch.Tensor, optional
-                Feature mean tensor registered as the ``Mean`` buffer, by
-                default ``torch.zeros(1)``.
+                Feature mean tensor registered as the ``Mean`` buffer. Defaults
+                to ``torch.zeros(1)`` when ``None``.
             drange : torch.Tensor, optional
-                Feature scale tensor registered as the ``Range`` buffer, by
-                default ``torch.ones(1)``.
+                Feature scale tensor registered as the ``Range`` buffer.
+                Defaults to ``torch.ones(1)`` when ``None``.
             """
             super().__init__()
             self.encoder = encoder
 
             self.register_buffer('normIn', torch.tensor(normIn, dtype=torch.bool))
-            self.register_buffer('Mean', dmean)
-            self.register_buffer('Range', drange)
+            self.register_buffer('Mean', dmean if dmean is not None else torch.zeros(1))
+            self.register_buffer('Range', drange if drange is not None else torch.ones(1))
 
         def get_metatomic_outputs(self):
             """

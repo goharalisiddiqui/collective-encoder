@@ -31,12 +31,34 @@ class CELossBondDeviation(CELossBase):
                 **kwargs) -> None:
         super().__init__(args, **kwargs)
 
-        cov_radii = [covalent_radii[el] for el in self.atomic_numbers]
-        cov_radii = torch.tensor(cov_radii).float()
-        cov_radii = cov_radii.unsqueeze(0)
-        cd_t = cov_radii.transpose(0, 1)
-        cov_mat = cov_radii.unsqueeze(0) + cd_t.unsqueeze(1)
-        self.cov_mat = cov_mat.squeeze(1)
+        cov_radii = torch.tensor(
+            [covalent_radii[el] for el in self.atomic_numbers],
+            dtype=torch.float64,
+        )
+        cov_mat = cov_radii.unsqueeze(0) + cov_radii.unsqueeze(1)
+        self.cov_mat = cov_mat.float()
+
+        n_atoms = len(self.atomic_numbers)
+        if len(self.bond_indices) > 0:
+            pairs = torch.tensor(
+                [[int(i), int(j)] for i, j in self.bond_indices],
+                dtype=torch.long,
+            )
+            if int(pairs.max().item()) >= n_atoms or int(pairs.min().item()) < 0:
+                self.raise_error(
+                    f"Invalid bond indices for {n_atoms} atoms: {self.bond_indices}"
+                )
+            pair_i = pairs[:, 0]
+            pair_j = pairs[:, 1]
+            pair_cov = cov_mat[pair_i, pair_j]
+        else:
+            pair_i = torch.empty(0, dtype=torch.long)
+            pair_j = torch.empty(0, dtype=torch.long)
+            pair_cov = torch.empty(0, dtype=torch.float64)
+
+        self.register_buffer("_pair_i", pair_i, persistent=False)
+        self.register_buffer("_pair_j", pair_j, persistent=False)
+        self.register_buffer("_pair_cov", pair_cov, persistent=False)
 
     def forward(self,
                 inp: torch.Tensor,
@@ -51,12 +73,12 @@ class CELossBondDeviation(CELossBase):
         Parameters
         ----------
         inp : torch.Tensor
-            The input atomic coordinates, expected shape ``(batch, n_atoms * 3)``
-            or ``(batch, n_atoms, 3)``.
+            The input atomic coordinates (unused).
         latent : torch.Tensor
             Latent representation (unused).
         output : torch.Tensor
-            Reconstructed coordinates (unused).
+            Reconstructed atomic coordinates, expected shape ``(batch, n_atoms * 3)``
+            or ``(batch, n_atoms, 3)``.
         labels : torch.Tensor
             Ground truth labels (unused).
         meta : dict
@@ -67,32 +89,25 @@ class CELossBondDeviation(CELossBase):
         tuple
             (bond_deviation_loss, empty_dict).
         """
-
-        bonded_indices = self.bond_indices
         coordinates = output.reshape(output.shape[0], -1, 3)
         n_atoms = coordinates.shape[-2]
 
-        if len(bonded_indices) == 0:
+        if self._pair_i.numel() == 0:
             return coordinates.sum() * 0.0, {}
 
-        mask1_list = []
-        mask2_list = []
-        cov_list = []
-        for i, j in bonded_indices:
-            if i >= n_atoms or j >= n_atoms:
-                self.raise_error(f"Invalid bond indices: ({i}, {j}) for {n_atoms} atoms")
-            mask1_list.append(int(i))
-            mask2_list.append(int(j))
-            cov_list.append(float(self.cov_mat[i, j]))
+        if int(max(self._pair_i.max().item(), self._pair_j.max().item())) >= n_atoms:
+            self.raise_error(
+                f"Bond indices exceed coordinate atom count ({n_atoms})."
+            )
 
-        mask1 = torch.tensor(mask1_list, dtype=torch.long, device=coordinates.device)
-        mask2 = torch.tensor(mask2_list, dtype=torch.long, device=coordinates.device)
-        cov_distances = torch.tensor(
-            cov_list, dtype=coordinates.dtype, device=coordinates.device
+        pair_i = self._pair_i.to(device=coordinates.device)
+        pair_j = self._pair_j.to(device=coordinates.device)
+        cov_distances = self._pair_cov.to(
+            dtype=coordinates.dtype, device=coordinates.device
         ).unsqueeze(0)
 
-        set1 = coordinates[:, mask1, :]
-        set2 = coordinates[:, mask2, :]
+        set1 = coordinates[:, pair_i, :]
+        set2 = coordinates[:, pair_j, :]
         dist = torch.linalg.norm(set1 - set2, dim=-1)
         deviation = (dist - cov_distances) ** 2
         return deviation.mean(), {}

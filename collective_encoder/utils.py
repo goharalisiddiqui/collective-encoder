@@ -37,13 +37,16 @@ def get_activation_fn(act: str) -> Activation:
     else:
         raise ValueError(f"Cannot find activation function for string <{act}>")
 
-def compute_mfpt_matrix(vals : np.ndarray, minima : np.ndarray, lag: int = 1):
+def compute_mfpt_matrix(vals: np.ndarray, minima: np.ndarray, lag: int = 1):
     """
     Compute Mean First Passage Time (MFPT) matrix between the given minima.
 
     Step 1: Construct an MSM from the trajectory data on state values
-    defined by the given minima.
-    Step 2: Compute the MFPT matrix between the states defined by the minima.
+    defined by the given minima using lag time ``lag``.
+    Step 2: Compute the MFPT matrix (in trajectory frame units, scaled by
+    ``lag``) between the states defined by the minima. States that cannot
+    reach a target state almost surely (e.g., reducible chains, absorbing
+    traps, or unvisited states) receive ``np.inf``.
 
     Parameters
     ----------
@@ -52,15 +55,23 @@ def compute_mfpt_matrix(vals : np.ndarray, minima : np.ndarray, lag: int = 1):
     minima : numpy.ndarray
         Array of minima of shape (n_states, n_features).
     lag : int, optional
-        Lag time for the MSM (default: 1).
+        Positive integer lag time (in frames) for the MSM (default: 1).
 
     Returns
     -------
     tuple
         Tuple containing transition counts, transition matrix, and the MFPT matrix.
+
+    Raises
+    ------
+    ValueError
+        If ``lag`` is not a positive integer >= 1.
     """
     assert vals.shape[1] == minima.shape[1], "Dimensionality of vals and minima must match."
     assert minima.shape[0] >= 2, "At least two minima are required to compute MFPT."
+    if isinstance(lag, bool) or not isinstance(lag, (int, np.integer)) or int(lag) < 1:
+        raise ValueError(f"'lag' must be a positive integer >= 1, got {lag!r}.")
+
     # Step 1: Assign trajectory points to states based on nearest minima
     traj_data = vals
 
@@ -74,47 +85,73 @@ def compute_mfpt_matrix(vals : np.ndarray, minima : np.ndarray, lag: int = 1):
     # Build transition count matrix
     transition_counts = np.zeros((n_states, n_states))
 
-    for t in tqdm(range(len(state_assignments) - lag_time), desc="Computing transition counts"):
+    for t in tqdm(range(max(0, len(state_assignments) - lag_time)), desc="Computing transition counts"):
         i = state_assignments[t]
         j = state_assignments[t + lag_time]
         transition_counts[i, j] += 1
 
     # Convert to transition probability matrix
-    row_sums = transition_counts.sum(axis=1)
-    # Avoid division by zero
-    row_sums[row_sums == 0] = 1
-    transition_matrix = transition_counts / row_sums[:, np.newaxis]
+    raw_row_sums = transition_counts.sum(axis=1)
+    safe_row_sums = np.where(raw_row_sums == 0, 1.0, raw_row_sums)
+    transition_matrix = transition_counts / safe_row_sums[:, np.newaxis]
 
-    # Step 2: Compute MFPT matrix
-    # MFPT from state i to state j is computed by solving linear system
-    mfpt_matrix = np.zeros((n_states, n_states))
+    # Step 2: Compute MFPT matrix (in trajectory frame units = lag_time * steps)
+    # Use exact graph reachability so reducible/singular chains assign +inf to
+    # states that cannot almost surely hit target state j instead of bogus values.
+    mfpt_matrix = np.full((n_states, n_states), np.inf, dtype=np.float64)
+    np.fill_diagonal(mfpt_matrix, 0.0)
+
+    # Precompute reverse adjacency list for positive-probability transitions
+    rev_adj = [[] for _ in range(n_states)]
+    for u in range(n_states):
+        if raw_row_sums[u] == 0:
+            continue
+        for v in range(n_states):
+            if transition_matrix[u, v] > 0.0:
+                rev_adj[v].append(u)
 
     for j in tqdm(range(n_states), desc="Computing MFPT matrix"):
-        # For each target state j, solve for mean hitting times
-        # Set up system: (I - P + e_j e_j^T) * tau = 1
-        # where e_j is unit vector for state j
+        # 1. Backward BFS from j to find all states that have a positive-prob path to j
+        can_reach_j = {j}
+        stack = [j]
+        while stack:
+            curr = stack.pop()
+            for prev_state in rev_adj[curr]:
+                if prev_state not in can_reach_j:
+                    can_reach_j.add(prev_state)
+                    stack.append(prev_state)
 
-        A = np.eye(n_states) - transition_matrix
-        A[j, :] = 0  # Replace j-th row
-        A[j, j] = 1  # Make it absorbing
+        # 2. Any state with no path to j or zero outgoing probability is a trap/unreachable
+        bad_states = {
+            s for s in range(n_states)
+            if s != j and (s not in can_reach_j or raw_row_sums[s] == 0)
+        }
+        # Any state that can reach a bad state without hitting j first has infinite MFPT
+        cannot_hit_as = set(bad_states)
+        bad_stack = list(bad_states)
+        while bad_stack:
+            curr = bad_stack.pop()
+            for prev_state in rev_adj[curr]:
+                if prev_state != j and prev_state not in cannot_hit_as:
+                    cannot_hit_as.add(prev_state)
+                    bad_stack.append(prev_state)
 
-        b = np.ones(n_states)
-        b[j] = 0  # No time needed to reach j from j
+        good_states = [s for s in range(n_states) if s != j and s not in cannot_hit_as]
+        if not good_states:
+            continue
 
+        # On good_states, spectral radius of P[G, G] < 1 so (I - P[G, G]) is nonsingular
+        idx = np.array(good_states, dtype=int)
+        A = np.eye(len(good_states), dtype=np.float64) - transition_matrix[np.ix_(idx, idx)]
+        b = np.full(len(good_states), float(lag_time), dtype=np.float64)
         try:
             tau = np.linalg.solve(A, b)
-            mfpt_matrix[:, j] = tau
+            tau = np.where(np.isfinite(tau) & (tau >= 0.0), tau, np.inf)
+            mfpt_matrix[idx, j] = tau
         except np.linalg.LinAlgError:
-            # If matrix is singular, use pseudoinverse
-            tau = np.linalg.pinv(A) @ b
-            mfpt_matrix[:, j] = tau
+            mfpt_matrix[idx, j] = np.inf
 
-    # Set diagonal to 0 (no time to reach same state)
-    np.fill_diagonal(mfpt_matrix, 0)
-
-    # Handle infinite/very large values
-    mfpt_matrix = np.where(np.isfinite(mfpt_matrix), mfpt_matrix, np.inf)
-
+    np.fill_diagonal(mfpt_matrix, 0.0)
     return transition_counts, transition_matrix, mfpt_matrix
 
 def check_dict_contains_keys(d: dict,

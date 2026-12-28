@@ -1,5 +1,6 @@
 """Exponential Moving Average (EMA) callback for PyTorch Lightning."""
 
+import contextlib
 from typing import Any, Dict, Iterator, Tuple
 
 import pytorch_lightning as pl
@@ -137,6 +138,33 @@ class EMACallback(pl.Callback):
                     )
         self._backup_params = {}
         self._swapped = False
+
+    @contextlib.contextmanager
+    def use_ema_weights(
+        self, pl_module: pl.LightningModule
+    ) -> Iterator[pl.LightningModule]:
+        """
+        Context manager that temporarily swaps EMA shadow weights into
+        ``pl_module`` and restores the original online weights upon exit.
+
+        Parameters
+        ----------
+        pl_module : pytorch_lightning.LightningModule
+            Model whose parameters should temporarily hold EMA shadow weights.
+
+        Yields
+        ------
+        pytorch_lightning.LightningModule
+            The model with EMA shadow weights applied (if initialized).
+        """
+        already_swapped = self._swapped
+        if not already_swapped:
+            self._swap_to_ema(pl_module)
+        try:
+            yield pl_module
+        finally:
+            if not already_swapped:
+                self._restore_from_backup(pl_module)
 
     def on_fit_start(
         self, trainer: pl.Trainer, pl_module: pl.LightningModule

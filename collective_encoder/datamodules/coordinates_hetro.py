@@ -4,7 +4,6 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 import numpy as np
 import torch
 
-from collective_encoder import TENSOR_PRECISION
 from collective_encoder.common.registry import get_module
 from collective_encoder.datamodules.base import BaseDataModule
 from collective_encoder.datamodules.coordinates import CoordinatesDataModule
@@ -106,6 +105,12 @@ class HeterogeneousCoordinatesDataModule(CoordinatesDataModule):
         if self.max_datapoints is None and self.max_frames is not None:
             self.max_datapoints = self.max_frames
 
+        if isinstance(self.stride, bool) or not isinstance(self.stride, int) or self.stride < 1:
+            self.raise_error(
+                f"'stride' must be a positive integer >= 1, got {self.stride!r}.",
+                ValueError,
+            )
+
         self._initialize_datareaders()
 
         seq_len = getattr(self, "sequence_length", 1) or 1
@@ -152,9 +157,35 @@ class HeterogeneousCoordinatesDataModule(CoordinatesDataModule):
         self._create_datasets()
         self._analyze_data()
 
+    def _get_dr_available_indices(self, idx: int) -> np.ndarray:
+        """
+        Return the strided array of available datapoint indices for datareader ``idx``.
+
+        Respects both ``datareader.get_total_datapoints()`` (accounting for
+        processors such as ``ChunkProcessor``), ``self.stride``, and any
+        per-reader ``max_datapoints`` cap.
+
+        Parameters
+        ----------
+        idx : int
+            Datareader index.
+
+        Returns
+        -------
+        numpy.ndarray
+            1-D integer array of available datapoint indices.
+        """
+        total = self.datareaders[idx].get_total_datapoints()
+        stride = int(getattr(self, "stride", 1) or 1)
+        available = np.arange(0, total, stride, dtype=int)
+        cap = self.dr_max_datapoints[idx]
+        if cap is not None:
+            available = available[:int(cap)]
+        return available
+
     def _get_dr_max_frames(self, idx: int) -> int:
         """
-        Return the maximum frame budget for datareader ``idx``.
+        Return the maximum strided datapoint budget for datareader ``idx``.
 
         Parameters
         ----------
@@ -164,13 +195,9 @@ class HeterogeneousCoordinatesDataModule(CoordinatesDataModule):
         Returns
         -------
         int
-            Maximum available frames for datareader ``idx``.
+            Maximum available strided datapoints for datareader ``idx``.
         """
-        total = self.datareaders[idx].get_total_frames()
-        cap = self.dr_max_datapoints[idx]
-        if cap is not None:
-            return min(int(cap), total)
-        return total
+        return len(self._get_dr_available_indices(idx))
 
     def _initialize_datareaders(self) -> None:
         """
@@ -332,7 +359,8 @@ class HeterogeneousCoordinatesDataModule(CoordinatesDataModule):
         )
 
         for i in range(len(self.datareaders)):
-            n_frames = self._get_dr_max_frames(i)
+            avail_indices = self._get_dr_available_indices(i)
+            n_frames = len(avail_indices)
             c_train = train_counts[i]
             c_val = val_counts[i]
             c_test = test_counts[i]
@@ -342,57 +370,59 @@ class HeterogeneousCoordinatesDataModule(CoordinatesDataModule):
             max_start = n_frames - seq_len + 1
             if max_start <= 0:
                 self.raise_error(
-                    f"Datareader {i} ({self.species_names[i]}) has only {n_frames} frames, "
-                    f"which is less than sequence_length={seq_len}."
+                    f"Datareader {i} ({self.species_names[i]}) has only {n_frames} available datapoints "
+                    f"(stride={self.stride}), which is less than sequence_length={seq_len}."
                 )
 
-            non_overlap_starts = list(
+            non_overlap_pos = list(
                 range(0, (n_frames // seq_len) * seq_len, seq_len)
             )
-            if len(non_overlap_starts) >= req_i:
-                candidate_starts = non_overlap_starts
+            if len(non_overlap_pos) >= req_i:
+                candidate_pos = non_overlap_pos
             elif max_start >= req_i:
-                candidate_starts = list(range(max_start))
+                candidate_pos = list(range(max_start))
             else:
                 self.raise_error(
-                    f"Datareader {i} ({self.species_names[i]}) has only {n_frames} frames, "
-                    f"not enough for {req_i} sequence chunks of length {seq_len}."
+                    f"Datareader {i} ({self.species_names[i]}) has only {n_frames} available datapoints "
+                    f"(stride={self.stride}), not enough for {req_i} sequence chunks of length {seq_len}."
                 )
 
             if self.sequential:
                 start = (
-                    random.randint(0, len(candidate_starts) - req_i)
-                    if len(candidate_starts) > req_i
+                    random.randint(0, len(candidate_pos) - req_i)
+                    if len(candidate_pos) > req_i
                     else 0
                 )
-                selected = candidate_starts[start : start + req_i]
+                selected_pos = candidate_pos[start : start + req_i]
                 self.log_debug(
                     f"Species {i} ({self.species_names[i]}, id={self.species_ids[i]}): "
                     f"sequential sampling from start={start} (req_i={req_i}, "
-                    f"candidates={len(candidate_starts)}, n_frames={n_frames})"
+                    f"candidates={len(candidate_pos)}, n_avail={n_frames}, stride={self.stride})"
                 )
             else:
-                selected = random.sample(candidate_starts, req_i)
+                selected_pos = random.sample(candidate_pos, req_i)
                 self.log_debug(
                     f"Species {i} ({self.species_names[i]}, id={self.species_ids[i]}): "
-                    f"random sampling req_i={req_i} from {len(candidate_starts)} candidates "
-                    f"(n_frames={n_frames})"
+                    f"random sampling req_i={req_i} from {len(candidate_pos)} candidates "
+                    f"(n_avail={n_frames}, stride={self.stride})"
                 )
 
-            idx_train = np.array(selected[:c_train], dtype=int)
-            idx_val = np.array(selected[c_train : c_train + c_val], dtype=int)
+            idx_train = avail_indices[np.array(selected_pos[:c_train], dtype=int)]
+            idx_val = avail_indices[np.array(selected_pos[c_train : c_train + c_val], dtype=int)]
             if self.test_full_dataset:
-                idx_test = np.array(candidate_starts, dtype=int)
+                idx_test = avail_indices[np.array(candidate_pos, dtype=int)]
             else:
-                idx_test = np.array(
-                    selected[c_train + c_val : c_train + c_val + c_test], dtype=int
+                idx_test = avail_indices[
+                    np.array(selected_pos[c_train + c_val : c_train + c_val + c_test], dtype=int)
+                ]
+            idx_pred = avail_indices[
+                np.array(
+                    selected_pos[
+                        c_train + c_val + (0 if self.test_full_dataset else c_test) : req_i
+                    ],
+                    dtype=int,
                 )
-            idx_pred = np.array(
-                selected[
-                    c_train + c_val + (0 if self.test_full_dataset else c_test) : req_i
-                ],
-                dtype=int,
-            )
+            ]
 
             self.log_debug(
                 f"Species {i} ({self.species_names[i]}) selected train indices "
@@ -428,7 +458,11 @@ class HeterogeneousCoordinatesDataModule(CoordinatesDataModule):
     ) -> Dict[str, torch.Tensor]:
         """
         Align a datareader's computed dictionary labels to the unified multi-species
-        schema using zero-padding across varying feature dimensions.
+        schema using ``NaN``-padding across varying feature dimensions.
+
+        Padding missing entries with ``float("nan")`` avoids injecting spurious
+        zero values into geometry distributions or masked losses when species
+        have different numbers of internal coordinates or missing labels.
 
         Parameters
         ----------
@@ -447,7 +481,7 @@ class HeterogeneousCoordinatesDataModule(CoordinatesDataModule):
         -------
         dict of str to torch.Tensor
             Dictionary mapping each unified label key (plus ``"species_id"``) to a
-            zero-padded 2-D tensor of shape ``(n_frames, max_dim_key)``.
+            ``NaN``-padded 2-D tensor of shape ``(n_frames, max_dim_key)``.
         """
         species_id = float(self.species_ids[dr_idx])
         key_max_dims = key_max_dims or {k: 1 for k in all_label_names}
@@ -457,7 +491,7 @@ class HeterogeneousCoordinatesDataModule(CoordinatesDataModule):
         if isinstance(raw_labels, dict):
             for k in all_label_names:
                 w = max(1, int(key_max_dims.get(k, 1)))
-                padded = torch.zeros((n_frames, w), dtype=target_dtype)
+                padded = torch.full((n_frames, w), float("nan"), dtype=target_dtype)
                 if k in raw_labels and n_frames > 0:
                     src = torch.as_tensor(raw_labels[k], dtype=target_dtype).reshape(
                         n_frames, -1
@@ -478,7 +512,7 @@ class HeterogeneousCoordinatesDataModule(CoordinatesDataModule):
             has_raw = raw_labels is not None and len(raw_labels) > 0
             for k in all_label_names:
                 w = max(1, int(key_max_dims.get(k, 1)))
-                padded = torch.zeros((n_frames, w), dtype=target_dtype)
+                padded = torch.full((n_frames, w), float("nan"), dtype=target_dtype)
                 if has_raw and k in dr_lnames:
                     col_idx = dr_lnames.index(k)
                     for f_idx in range(min(n_frames, len(raw_labels))):
@@ -583,6 +617,8 @@ class HeterogeneousCoordinatesDataModule(CoordinatesDataModule):
 
         trajs_per_dr: List[List[List[Any]]] = []
         raw_labels_per_dr: List[List[Any]] = []
+        frame_positions_per_dr: List[List[np.ndarray]] = []
+        self._species_fake_frames: List[Dict[str, Any]] = []
 
         for i, dr in enumerate(self.datareaders):
             lbl_type, lbl_args = self.dr_labelers[i]
@@ -609,6 +645,42 @@ class HeterogeneousCoordinatesDataModule(CoordinatesDataModule):
                         struct.info["bonds"] = dr_bonds
                     struct.info["species_id"] = sid
                     struct.info["species_name"] = sname
+
+            # Cache one lightweight sample frame snapshot per species before release_memory()
+            sample_frame = None
+            for s_split in trajs_i:
+                if len(s_split) > 0:
+                    sample_frame = s_split[0]
+                    break
+            atns_i = np.asarray(dr.get_atomic_numbers(), dtype=np.int32)
+            if sample_frame is not None and hasattr(sample_frame, "positions"):
+                cell_arr = np.asarray(sample_frame.get_cell(), dtype=np.float64)
+                has_cell = bool(np.any(cell_arr != 0))
+                raw_pbc = (
+                    sample_frame.get_pbc()
+                    if hasattr(sample_frame, "get_pbc")
+                    else [has_cell, has_cell, has_cell]
+                )
+                pbc_flags = [bool(p) and has_cell for p in raw_pbc]
+                self._species_fake_frames.append({
+                    "atomic_numbers": atns_i.copy(),
+                    "positions": np.asarray(sample_frame.positions, dtype=np.float64).copy(),
+                    "cell": cell_arr.copy(),
+                    "pbc": pbc_flags,
+                })
+            else:
+                self._species_fake_frames.append({
+                    "atomic_numbers": atns_i.copy(),
+                    "positions": np.zeros((len(atns_i), 3), dtype=np.float64),
+                    "cell": np.zeros((3, 3), dtype=np.float64),
+                    "pbc": [False, False, False],
+                })
+
+            dr_pos = getattr(dr, "last_split_frame_positions", None)
+            if dr_pos is not None and len(dr_pos) >= 4:
+                frame_positions_per_dr.append([np.asarray(dr_pos[s], dtype=int) for s in range(4)])
+            else:
+                frame_positions_per_dr.append([np.arange(len(trajs_i[s]), dtype=int) for s in range(4)])
 
             trajs_per_dr.append(trajs_i)
             raw_labels_per_dr.append(labels_i)
@@ -688,11 +760,28 @@ class HeterogeneousCoordinatesDataModule(CoordinatesDataModule):
             if len(dps) > 0:
                 break
 
-        # Combine splits across species
+        # Combine splits across species and track per-split frame/segment metadata
+        # so TimeLaggedDataset never bridges species boundaries or filtered gaps.
         train_s, train_l = self._combine_split(trajs_per_dr, aligned_labels_per_dr, 0)
         val_s, val_l = self._combine_split(trajs_per_dr, aligned_labels_per_dr, 1)
         test_s, test_l = self._combine_split(trajs_per_dr, aligned_labels_per_dr, 2)
         pred_s, pred_l = self._combine_split(trajs_per_dr, aligned_labels_per_dr, 3)
+
+        self._split_frame_indices: Dict[str, List[int]] = {}
+        self._split_segment_ids: Dict[str, List[int]] = {}
+        if self.sequential:
+            for split_idx, split_name in enumerate(("train", "val", "test", "predict")):
+                f_idx_combined: List[int] = []
+                seg_combined: List[int] = []
+                for dr_i in range(len(self.datareaders)):
+                    pos_arr = frame_positions_per_dr[dr_i][split_idx]
+                    n_s = len(trajs_per_dr[dr_i][split_idx])
+                    if len(pos_arr) != n_s:
+                        pos_arr = np.arange(n_s, dtype=int)
+                    f_idx_combined.extend(pos_arr.tolist())
+                    seg_combined.extend([int(self.species_ids[dr_i])] * n_s)
+                self._split_frame_indices[split_name] = f_idx_combined
+                self._split_segment_ids[split_name] = seg_combined
 
         if self.train_size > 0 and len(train_s) > 0:
             self.train_data = dataset_class(
@@ -888,34 +977,72 @@ class HeterogeneousCoordinatesDataModule(CoordinatesDataModule):
             return self.datareaders[idx].get_element_symbols()
         return [dr.get_element_symbols() for dr in self.datareaders]
 
-    def get_fake_systems(self) -> List[Any]:
+    def get_fake_systems(self, dtype: Optional[torch.dtype] = None) -> List[Any]:
         """
         Get fake metatomic systems for testing purposes across species.
+
+        Uses one cached sample structure snapshot per species collected before
+        ``release_memory()``, with metatomic-compliant ``torch.int32`` atomic
+        types and authentic cell / PBC flags.
+
+        Parameters
+        ----------
+        dtype : torch.dtype, optional
+            Floating-point dtype for ``positions`` and ``cell`` tensors.
+            Defaults to ``torch.get_default_dtype()``.
 
         Returns
         -------
         list of metatomic.torch.System
-            Fake systems created from the initial frames of available datareaders.
+            Fake systems created from one representative frame per species.
         """
         from metatomic.torch import System
 
-        systems = []
-        for dr in self.datareaders:
-            if hasattr(dr, "mol_traj") and len(dr.mol_traj) > 0:
-                at_types = dr.get_atomic_numbers()
-                mol_traj = dr.mol_traj
-                systems.append(
-                    System(
-                        types=torch.tensor(at_types, dtype=torch.long),
-                        positions=torch.tensor(
-                            mol_traj[0].positions, dtype=TENSOR_PRECISION
-                        ),
-                        cell=torch.tensor(
-                            mol_traj[0].get_cell(), dtype=TENSOR_PRECISION
-                        ),
-                        pbc=torch.tensor([True, True, True]),
-                    )
+        target_dtype = dtype if dtype is not None else torch.get_default_dtype()
+        cached = getattr(self, "_species_fake_frames", None)
+        if cached:
+            return [
+                System(
+                    types=torch.tensor(snap["atomic_numbers"], dtype=torch.int32),
+                    positions=torch.tensor(snap["positions"], dtype=target_dtype),
+                    cell=torch.tensor(snap["cell"], dtype=target_dtype),
+                    pbc=torch.tensor(snap["pbc"], dtype=torch.bool),
                 )
+                for snap in cached
+            ]
+
+        # Legacy fallback for older saved datamodules without _species_fake_frames
+        systems = []
+        species_structs = {}
+        for ds in (self.train_data, self.val_data, self.test_data, self.predict_data):
+            if hasattr(ds, "species_structures") and ds.species_structures:
+                species_structs.update(ds.species_structures)
+        for idx, dr in enumerate(self.datareaders):
+            at_types = np.asarray(dr.get_atomic_numbers(), dtype=np.int32)
+            sid = self.species_ids[idx] if idx < len(self.species_ids) else idx
+            frame = species_structs.get(sid)
+            if frame is not None and hasattr(frame, "positions"):
+                cell_arr = np.asarray(frame.get_cell(), dtype=np.float64)
+                has_cell = bool(np.any(cell_arr != 0))
+                raw_pbc = (
+                    frame.get_pbc()
+                    if hasattr(frame, "get_pbc")
+                    else [has_cell, has_cell, has_cell]
+                )
+                pbc_flags = [bool(p) and has_cell for p in raw_pbc]
+                pos = frame.positions
+            else:
+                cell_arr = np.zeros((3, 3), dtype=np.float64)
+                pbc_flags = [False, False, False]
+                pos = np.zeros((len(at_types), 3), dtype=np.float64)
+            systems.append(
+                System(
+                    types=torch.tensor(at_types, dtype=torch.int32),
+                    positions=torch.tensor(pos, dtype=target_dtype),
+                    cell=torch.tensor(cell_arr, dtype=target_dtype),
+                    pbc=torch.tensor(pbc_flags, dtype=torch.bool),
+                )
+            )
         return systems
 
 

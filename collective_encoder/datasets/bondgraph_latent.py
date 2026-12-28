@@ -1,5 +1,7 @@
 
-from typing import Dict, List, Tuple, Union
+import os
+import shutil
+from typing import Dict, List, Optional, Tuple, Union
 
 import ase
 import numpy as np
@@ -49,7 +51,7 @@ class BondGraphLatentDataset(BondGraphDataset):
     def __init__(
         self,
         structures: List[ase.Atoms],
-        labels: List[List[float]],
+        labels: Optional[List[List[float]]] = None,
         args: Dict[str, Union[float, int, str]] = None,
         dataset_args: Dict[str, Union[float, int, str]] = None,
         **kwargs,
@@ -95,13 +97,25 @@ class BondGraphLatentDataset(BondGraphDataset):
         self.log_msg("Encoding complete.")
         self.encoder = None  # Free up memory
 
+        # Clean up temporary precomputed graph files and excess raw structures
+        precomp_dir = getattr(self, "precompute_graphs_dir", None)
+        if precomp_dir and os.path.isdir(precomp_dir):
+            shutil.rmtree(precomp_dir, ignore_errors=True)
+            self.precompute_graphs_dir = None
+        self.precompute_graphs = False
+        if self.structures:
+            self.structures = self.structures[:1]
 
     def __len__(self):
+        if hasattr(self, "encoded"):
+            return len(self.encoded)
         return len(self.structures)
 
     def __getitem__(self, index: int):
         if not hasattr(self, "encoded"):
             return super().__getitem__(index)  # Return Graph while encoding
+        if self.labels is None:
+            return self.encoded[index], torch.zeros(1, dtype=self.encoded[index].dtype)
         if isinstance(self.labels, dict):
             lbl = torch.cat([v[index].reshape(-1) for v in self.labels.values()], dim=0)
             return self.encoded[index], lbl
@@ -110,19 +124,26 @@ class BondGraphLatentDataset(BondGraphDataset):
     def get(self, idx: int) -> Tuple[torch.Tensor, torch.Tensor]:
         return self.__getitem__(idx)
 
-    def get_data(self) -> Tuple[np.ndarray, np.ndarray]:
+    def get_data(self) -> Tuple[np.ndarray, Optional[np.ndarray]]:
         """
         Get all encoded latent vectors and labels as NumPy arrays.
 
         Returns
         -------
         tuple
-            Tuple of (latents_array, labels_array).
+            Tuple of (latents_array, labels_array). ``labels_array`` is ``None``
+            when no labels were provided.
         """
+        latents_np = np.array([self._tensor_to_numpy(d) for d in self.encoded])
+        if self.labels is None:
+            return latents_np, None
         if isinstance(self.labels, dict):
-            lbls = torch.cat([v.reshape(len(self.structures), -1) for v in self.labels.values()], dim=1).numpy()
-            return np.array([d.numpy() for d in self.encoded]), lbls
-        return np.array([d.numpy() for d in self.encoded]), np.array([lbl.numpy() for lbl in self.labels])
+            lbls = torch.cat(
+                [v.reshape(len(self.encoded), -1) for v in self.labels.values()],
+                dim=1,
+            )
+            return latents_np, self._tensor_to_numpy(lbls)
+        return latents_np, np.array([self._tensor_to_numpy(lbl) for lbl in self.labels])
 
     def get_norm_data(self) -> np.ndarray:
         """
@@ -133,7 +154,7 @@ class BondGraphLatentDataset(BondGraphDataset):
         numpy.ndarray
             Stacked latent vectors.
         """
-        return np.vstack(self.encoded)
+        return np.vstack([self._tensor_to_numpy(d) for d in self.encoded])
 
     def get_datapoint_shape(self) -> tuple:
         """

@@ -130,7 +130,7 @@ class ScalarFeatureEmbedding(nn.Module):
                  in_dim: int,
                  out_dim: int,
                  hidden_dim: int = 128,
-                 activation=nn.ELU(),
+                 activation: Optional[nn.Module] = None,
                  dtype=TENSOR_PRECISION):
         """Initialize per-feature scalar embedding MLPs.
 
@@ -142,8 +142,9 @@ class ScalarFeatureEmbedding(nn.Module):
             Output embedding dimension produced by each MLP.
         hidden_dim : int, default=128
             Hidden layer width of each per-feature two-layer MLP.
-        activation : torch.nn.Module, default=nn.ELU()
-            Activation module inserted between the two linear layers.
+        activation : torch.nn.Module, optional
+            Activation module inserted between the two linear layers. Defaults
+            to :class:`torch.nn.ELU` when ``None``.
         dtype : torch.dtype, default=TENSOR_PRECISION
             Data type for linear layer parameters.
         """
@@ -152,10 +153,11 @@ class ScalarFeatureEmbedding(nn.Module):
         self.hidden_dim = hidden_dim
         self.out_dim = out_dim
         self.dtype = dtype
+        act = activation if activation is not None else nn.ELU()
         self.mlps = nn.ModuleList([
             nn.Sequential(
                 nn.Linear(1, hidden_dim, dtype=dtype),
-                activation,
+                act,
                 nn.Linear(hidden_dim, out_dim, dtype=dtype),
             )
             for _ in range(in_dim)

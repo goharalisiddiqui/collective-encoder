@@ -99,7 +99,9 @@ class CELossKLDFlow(CELossKLDUniformGaussian):
         logvar = meta[self.logvar_name]
 
         # Step 1: Sample z from encoder q(z|x) = N(mu, exp(logvar))
-        z = latent
+        z = meta.get("z_sample", latent)
+        if z is None:
+            z = mu
 
         # Step 2: Compute log q(z|x) - log probability under encoder
         # For Gaussian: log N(z; mu, sigma^2) = -0.5 * sum(log(2*pi*sigma^2) + (z-mu)^2/sigma^2)

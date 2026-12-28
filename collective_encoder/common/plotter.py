@@ -1,4 +1,5 @@
 import os
+import tempfile
 from abc import ABC
 from typing import Any, Dict, List, Tuple
 
@@ -60,9 +61,18 @@ class BasePlotter(CEModule, ABC):
             :class:`~collective_encoder.common.module.CEModule`.
         """
         super().__init__(args, **kwargs)
+        if self.run_dir is None:
+            base_dir = tempfile.mkdtemp(prefix="ce_plotter_")
+            self.log_warn(
+                f"run_dir is None for {type(self).__name__}; using temporary directory '{base_dir}'."
+            )
+        else:
+            base_dir = self.run_dir
         self.output_dir = self.safe_create_dir(
-          os.path.join(self.run_dir,
-                       f"{self._PLOTTER_TYPE}_{self._IDENTIFIER.lower()}")
+            os.path.join(
+                base_dir,
+                f"{self._PLOTTER_TYPE}_{self._IDENTIFIER.lower()}",
+            )
         )
         self.outpath = self.output_dir
         self.run_dir = self.output_dir
@@ -108,7 +118,10 @@ class BasePlotter(CEModule, ABC):
         if isinstance(data, np.ndarray):
             return np.atleast_1d(data) if ensure_1d else data
         if isinstance(data, torch.Tensor):
-            data = data.detach().cpu().numpy()
+            t = data.detach().cpu()
+            if t.dtype == torch.bfloat16:
+                t = t.to(dtype=torch.float32)
+            data = t.numpy()
         else:
             try:
                 data = np.asarray(data)
@@ -825,7 +838,13 @@ class BasePlotter(CEModule, ABC):
             base_fname = plot.get('name', fname)
 
             if group_arr is not None:
-                uniq_groups = [g for g in np.unique(group_arr) if np.isfinite(g)]
+                if np.issubdtype(group_arr.dtype, np.number):
+                    uniq_groups = [g for g in np.unique(group_arr) if np.isfinite(g)]
+                else:
+                    uniq_groups = [
+                        g for g in np.unique(group_arr)
+                        if g is not None and str(g).strip() != ""
+                    ]
                 group_names = plot.get("group_names", None)
                 group_mode = plot.get("group_mode", "subplots")
                 base_title = plot.get("title", base_fname)
@@ -858,12 +877,19 @@ class BasePlotter(CEModule, ABC):
                         plt.close(fig)
                 else:
                     n_groups = max(1, len(uniq_groups))
-                    fig, axes = plt.subplots(
-                        nrows=1, ncols=n_groups, figsize=(6.5 * n_groups, 5.5)
+                    color_names = (
+                        list(color_data.keys())
+                        if isinstance(color_data, dict) and len(color_data) > 0
+                        else [None]
                     )
-                    if n_groups == 1:
-                        axes = [axes]
-                    for ax, g_val in zip(axes, uniq_groups):
+                    n_colors = len(color_names)
+                    fig, axes_grid = plt.subplots(
+                        nrows=n_colors,
+                        ncols=n_groups,
+                        figsize=(6.5 * n_groups, 5.5 * n_colors),
+                        squeeze=False,
+                    )
+                    for col_idx, g_val in enumerate(uniq_groups):
                         g_mask = group_arr == g_val
                         g_name = self._resolve_group_label(group_names, g_val)
                         g_color_dict = (
@@ -878,33 +904,37 @@ class BasePlotter(CEModule, ABC):
                             y_error_data[g_mask] if y_error_data is not None else None,
                             g_color_dict,
                         )
-                        c_name, c_vals = (
-                            next(iter(g_color_1d.items()))
-                            if g_color_1d
-                            else (None, None)
-                        )
-                        sc = ax.scatter(
-                            gx,
-                            gy,
-                            c=c_vals,
-                            cmap="viridis" if c_vals is not None else None,
-                            alpha=0.7,
-                        )
-                        if c_vals is not None:
-                            fig.colorbar(sc, ax=ax, label=c_name)
-                        if gx_err is not None or gy_err is not None:
-                            ax.errorbar(
-                                gx, gy, xerr=gx_err, yerr=gy_err,
-                                fmt='o', c='gray', alpha=0.5,
-                                ecolor='lightgray', elinewidth=1, capsize=2,
+                        for row_idx, c_name in enumerate(color_names):
+                            ax = axes_grid[row_idx, col_idx]
+                            c_vals = g_color_1d[c_name] if (c_name is not None and g_color_1d) else None
+                            sc = ax.scatter(
+                                gx,
+                                gy,
+                                c=c_vals,
+                                cmap="viridis" if c_vals is not None else None,
+                                alpha=0.7,
                             )
-                        ax.set_xlabel(xlabel)
-                        ax.set_ylabel(ylabel)
-                        self._decorate_scatter_axes(
-                            [ax], plot, gx, gy, title_override=f"{base_title} ({g_name})"
-                        )
+                            if c_vals is not None:
+                                fig.colorbar(sc, ax=ax, label=c_name)
+                            if gx_err is not None or gy_err is not None:
+                                ax.errorbar(
+                                    gx, gy, xerr=gx_err, yerr=gy_err,
+                                    fmt='o', c='gray', alpha=0.5,
+                                    ecolor='lightgray', elinewidth=1, capsize=2,
+                                )
+                            ax.set_xlabel(xlabel)
+                            ax.set_ylabel(ylabel)
+                            panel_title = (
+                                f"{base_title} ({g_name}, {c_name})"
+                                if (n_colors > 1 and c_name is not None)
+                                else f"{base_title} ({g_name})"
+                            )
+                            self._decorate_scatter_axes(
+                                [ax], plot, gx, gy, title_override=panel_title
+                            )
                     plt.tight_layout()
-                    self.after_2dscatter(plot, (x_data, y_data, x_error_data, y_error_data, color_data), fig, axes)
+                    axes_flat = axes_grid.ravel().tolist()
+                    self.after_2dscatter(plot, (x_data, y_data, x_error_data, y_error_data, color_data), fig, axes_flat)
                     out_name = base_fname
                     if tag := plot.get('tag', False):
                         out_name = f"{out_name}_{tag}"
@@ -1047,12 +1077,29 @@ class BasePlotter(CEModule, ABC):
             if k := get_missing_keys(vals, x_labels + y_labels):
                 self.log_exception(f"Missing labels in collected data: {k}. Skipping this correlation plot.")
                 continue
-            x_data = np.stack([vals[x] for x in x_labels], axis=1)
-            y_data = np.stack([vals[y] for y in y_labels], axis=1)
+            def _collect_2d(label_keys):
+                cols, resolved = [], []
+                for name in label_keys:
+                    arr = np.asarray(vals[name])
+                    if arr.ndim == 2 and arr.shape[1] == 1:
+                        cols.append(arr[:, 0])
+                        resolved.append(name)
+                    elif arr.ndim == 1:
+                        cols.append(arr)
+                        resolved.append(name)
+                    else:
+                        arr2d = arr.reshape(arr.shape[0], -1)
+                        for j in range(arr2d.shape[1]):
+                            cols.append(arr2d[:, j])
+                            resolved.append(f"{name}_{j}")
+                return np.column_stack(cols), resolved
+
+            x_data, resolved_x_labels = _collect_2d(x_labels)
+            y_data, resolved_y_labels = _collect_2d(y_labels)
             fig, axes, corr_matrix = self._plot_correlation(
                 x_data, y_data,
-                x_labels=x_labels,
-                y_labels=y_labels,
+                x_labels=resolved_x_labels,
+                y_labels=resolved_y_labels,
                 correlation_type=corr.get('type', 'spearman')
             )
             self.after_correlation_matrix(corr, corr_matrix, fig, axes)

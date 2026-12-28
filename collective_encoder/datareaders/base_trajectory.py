@@ -257,6 +257,7 @@ class TrajectoryReaderBase(BaseDataReader, ABC):
             prepared_indices.append(processed_seq)
 
         trajs, labels = (), ()
+        self.last_split_frame_positions: List[np.ndarray] = []
         for seq_idx, index_list in enumerate(tqdm(prepared_indices,
                                position=0,
                                disable=not self.verbose,
@@ -322,7 +323,8 @@ class TrajectoryReaderBase(BaseDataReader, ABC):
                 idx=seq_idx,
             )
 
-            # Apply post-processors
+            # Apply post-processors and track surviving pre-filter frame positions
+            split_positions = np.arange(len(traj), dtype=int)
             for processor in self.processors:
                 if (
                     hasattr(processor, "should_apply_to_split")
@@ -330,6 +332,12 @@ class TrajectoryReaderBase(BaseDataReader, ABC):
                 ):
                     continue
                 traj, label = processor.postprocess_seq(traj, label)
+                mask = getattr(processor, "last_mask", None)
+                if mask is not None and len(mask) == len(split_positions):
+                    split_positions = split_positions[np.asarray(mask, dtype=bool)]
+                elif len(traj) != len(split_positions):
+                    split_positions = np.arange(len(traj), dtype=int)
+            self.last_split_frame_positions.append(split_positions)
 
             if isinstance(label, list) and (len(label) == 0 or isinstance(label[0], dict)):
                 label = collate_frame_label_dicts(label, self.label_list)

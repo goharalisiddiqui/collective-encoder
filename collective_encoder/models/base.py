@@ -107,8 +107,32 @@ class CEModelBase(nn.Module, CEModule, ABC):
         self.test_plotters = []
 
     # ------------------------------------------------------------------
-    # Normalization
+    # Normalization & Dtype Helpers
     # ------------------------------------------------------------------
+
+    def _get_model_dtype(self) -> torch.dtype:
+        """
+        Infer the active floating-point dtype of the model's parameters or buffers.
+
+        Inspects the first floating-point parameter in ``self.parameters()``,
+        falling back to ``self.Mean.dtype`` and finally ``self.dtype``. This
+        prevents Float/Double mismatches when ``LightningModule._dtype``
+        defaults to ``torch.get_default_dtype()`` while submodules allocate
+        parameters with ``TENSOR_PRECISION``.
+
+        Returns
+        -------
+        torch.dtype
+            Active floating-point dtype of the model.
+        """
+        for param in self.parameters():
+            if param.is_floating_point():
+                return param.dtype
+        mean_buf = getattr(self, "Mean", None)
+        if isinstance(mean_buf, torch.Tensor) and mean_buf.is_floating_point():
+            return mean_buf.dtype
+        dtype = getattr(self, "dtype", TENSOR_PRECISION)
+        return dtype if isinstance(dtype, torch.dtype) else TENSOR_PRECISION
 
     @abstractmethod
     def get_norm_len(self) -> int:
@@ -161,8 +185,9 @@ class CEModelBase(nn.Module, CEModule, ABC):
             Mean = dm.get_scaler_mean()
             Range = dm.get_scaler_scale()
             device = next(self.parameters()).device if list(self.parameters()) else self.Mean.device
-            Mean = torch.tensor(Mean, device=device, dtype=self.dtype)
-            Range = torch.tensor(Range, device=device, dtype=self.dtype)
+            model_dtype = self._get_model_dtype()
+            Mean = torch.tensor(Mean, device=device, dtype=model_dtype)
+            Range = torch.tensor(Range, device=device, dtype=model_dtype)
             Range = Range.clone()
             Range[Range == 0.0] = 1.0
             self._validate_norm_sizes(Mean, Range)
@@ -472,6 +497,8 @@ class CEModelBase(nn.Module, CEModule, ABC):
         for entry in list(self.test_plotters):
             if not isinstance(entry, tuple):
                 # Already instantiated from a previous test() invocation
+                if hasattr(entry, "start") and callable(entry.start):
+                    entry.start()
                 initialized_plotters.append(entry)
                 continue
             name, args = entry
@@ -481,6 +508,8 @@ class CEModelBase(nn.Module, CEModule, ABC):
                 if active_logger is not None:
                     plotter_args["logger"] = active_logger
                 plotter = plotter_cls(plotter_args, **self.get_run_args())
+                if hasattr(plotter, "start") and callable(plotter.start):
+                    plotter.start()
                 initialized_plotters.append(plotter)
             except Exception as e:
                 self.log_exception(f"Test plotter '{name}' failed to initialize: {e}", RuntimeError)
@@ -802,10 +831,20 @@ class CEModelBase(nn.Module, CEModule, ABC):
                     meta["target"] = target
                     meta["target_norm"] = self.normalize(target) if self.normIn else target
                 labels = self._align_targets(output, labels, meta, stage="test")
-                if output is not None and getattr(self, "test_metrics", None):
-                    self._multiple_calculate(
-                        data, latent, output, labels, meta, self.test_metrics, "test"
+                if getattr(self, "test_metrics", None):
+                    active_metrics = (
+                        self.test_metrics
+                        if output is not None
+                        else {
+                            k: fn
+                            for k, fn in self.test_metrics.items()
+                            if not getattr(fn, "_REQUIRES_OUTPUT", False)
+                        }
                     )
+                    if active_metrics:
+                        self._multiple_calculate(
+                            data, latent, output, labels, meta, active_metrics, "test"
+                        )
                 if len(self.test_plotters) > 0:
                     self._plot_test_batch(data, latent, output, labels, meta, datamodule=datamodule)
         self._plot_test_finish()

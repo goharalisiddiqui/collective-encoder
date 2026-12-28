@@ -1,5 +1,5 @@
 import random
-from typing import Any, Dict
+from typing import Any, Dict, List, Optional
 
 import numpy as np
 import torch
@@ -292,6 +292,42 @@ class CoordinatesDataModule(BaseDataModule):
         )
         self.log_info("Finished reading trajectory data and labels.")
 
+        # Cache surviving pre-filter frame positions per split for gap-safe time-lagged pairing
+        split_positions = getattr(self.datareader, "last_split_frame_positions", None)
+        split_names = ("train", "val", "test", "predict")
+        if split_positions is not None and len(split_positions) >= 4:
+            self._split_frame_indices = {
+                name: np.asarray(split_positions[i], dtype=int).tolist()
+                for i, name in enumerate(split_names)
+            }
+        else:
+            self._split_frame_indices = {}
+
+        # Cache lightweight sample frame snapshots before release_reader_memory() so
+        # get_fake_systems() works cleanly without requiring an open trajectory reader.
+        self._sample_fake_frames: List[Dict[str, Any]] = []
+        for split_traj in trajs:
+            if isinstance(split_traj, list):
+                for frame in split_traj:
+                    if hasattr(frame, "positions") and hasattr(frame, "get_cell"):
+                        cell_arr = np.asarray(frame.get_cell(), dtype=np.float64)
+                        has_cell = bool(np.any(cell_arr != 0))
+                        raw_pbc = (
+                            frame.get_pbc()
+                            if hasattr(frame, "get_pbc")
+                            else [has_cell, has_cell, has_cell]
+                        )
+                        pbc_flags = [bool(p) and has_cell for p in raw_pbc]
+                        self._sample_fake_frames.append({
+                            "positions": np.asarray(frame.positions, dtype=np.float64).copy(),
+                            "cell": cell_arr.copy(),
+                            "pbc": pbc_flags,
+                        })
+                        if len(self._sample_fake_frames) >= 2:
+                            break
+            if len(self._sample_fake_frames) >= 2:
+                break
+
         # Create datasets
         (dataset_class,
          dataset_args,
@@ -306,7 +342,7 @@ class CoordinatesDataModule(BaseDataModule):
             dataset_class = dp.get_dataset_wrapper(dataset_class, dataset_args)
             self.log_info(f"Applied processor {dp.__class__.__name__} to dataset class.")
 
-        if self.train_size > 0:
+        if self.train_size > 0 and len(trajs[0]) > 0:
             self.log_info(f"Creating training dataset with {len(trajs[0])} frames...")
             self.train_data = dataset_class(
                 structures=trajs[0],
@@ -315,9 +351,11 @@ class CoordinatesDataModule(BaseDataModule):
                 **{**self.run_args, "tag": 'train'},
                 )
         else:
+            if self.train_size > 0 and len(trajs[0]) == 0:
+                self.log_warn("Training split has 0 frames after reading/filtering.")
             self.train_data = []
 
-        if self.validation_size > 0:
+        if self.validation_size > 0 and len(trajs[1]) > 0:
             self.log_info(f"Creating validation dataset with {len(trajs[1])} frames...")
             self.val_data = dataset_class(
                 structures=trajs[1],
@@ -326,9 +364,11 @@ class CoordinatesDataModule(BaseDataModule):
                 **{**self.run_args, "verbose": False, "tag": 'val'},  # Disable verbose logging for validation dataset creation
             )
         else:
+            if self.validation_size > 0 and len(trajs[1]) == 0:
+                self.log_warn("Validation split has 0 frames after reading/filtering.")
             self.val_data = []
 
-        if self.test_size > 0:
+        if self.test_size > 0 and len(trajs[2]) > 0:
             self.log_info(f"Creating test dataset with {len(trajs[2])} frames...")
             self.test_data = dataset_class(
                 structures=trajs[2],
@@ -337,9 +377,11 @@ class CoordinatesDataModule(BaseDataModule):
                 **{**self.run_args, "verbose": False, "tag": 'test'},  # Disable verbose logging for test dataset creation
             )
         else:
+            if self.test_size > 0 and len(trajs[2]) == 0:
+                self.log_warn("Test split has 0 frames after reading/filtering.")
             self.test_data = []
 
-        if self.predict_size > 0:
+        if self.predict_size > 0 and len(trajs[3]) > 0:
             self.log_info(f"Creating predict dataset with {len(trajs[3])} frames...")
             self.predict_data = dataset_class(
                 structures=trajs[3],
@@ -348,13 +390,23 @@ class CoordinatesDataModule(BaseDataModule):
                 **{**self.run_args, "verbose": False, "tag": 'predict'},  # Disable verbose logging for predict dataset creation
             )
         else:
+            if self.predict_size > 0 and len(trajs[3]) == 0:
+                self.log_warn("Predict split has 0 frames after reading/filtering.")
             self.predict_data = []
 
         # Set common attributes
         self.num_frames = len(self.train_data) + len(self.val_data) + len(self.test_data) + len(self.predict_data)
-        self.datapoint_shape = self.train_data.get_datapoint_shape() if \
-            len(self.train_data) > 0 else \
-                self.predict_data.get_datapoint_shape()
+        first_non_empty = next(
+            (
+                ds
+                for ds in (self.train_data, self.predict_data, self.val_data, self.test_data)
+                if ds is not None and len(ds) > 0
+            ),
+            None,
+        )
+        self.datapoint_shape = (
+            first_non_empty.get_datapoint_shape() if first_non_empty is not None else ()
+        )
         self.label_list = self.datareader.get_label_names()
 
         self.log_msg(f"Loaded dataset with {self.num_frames} frames -> "
@@ -402,44 +454,89 @@ class CoordinatesDataModule(BaseDataModule):
         """
         return self.element_symbols
 
-    def get_fake_systems(self):
+    def get_fake_systems(self, dtype: Optional[torch.dtype] = None):
         """
-        Get fake metatomic systems for testing purposes.
+        Get fake metatomic systems for sanity-checking exported models.
+
+        Uses lightweight frame snapshots cached before
+        :meth:`release_reader_memory` so this method works safely on saved or
+        memory-released DataModules without requiring an open trajectory reader.
+
+        Parameters
+        ----------
+        dtype : torch.dtype, optional
+            Floating-point dtype for ``positions`` and ``cell`` tensors.
+            Defaults to ``torch.get_default_dtype()``.
 
         Returns
         -------
-        list
-            A list of `metatomic.torch.System` objects initialized
-            with the first two frames of the loaded trajectory.
+        list of metatomic.torch.System
+            List of ``metatomic.torch.System`` objects initialized with cached
+            sample frames (or a synthetic fallback frame).
         """
-        at_types = self.atomic_numbers
         from metatomic.torch import System
-        n_frames = min(2, self.datareader.get_total_frames()) if self.datareader is not None else 0
-        if self.datareader is not None and n_frames > 0:
-            trajs, _ = self.datareader.read([list(range(n_frames))], labeler_type="DUMMY")
-            sample_frames = trajs[0]
-        else:
-            sample_frames = []
+
+        target_dtype = dtype if dtype is not None else torch.get_default_dtype()
+        at_types = self.atomic_numbers
+
+        cached_snaps = getattr(self, "_sample_fake_frames", None)
+        if cached_snaps:
+            return [
+                System(
+                    types=torch.tensor(at_types, dtype=torch.int32),
+                    positions=torch.tensor(snap["positions"], dtype=target_dtype),
+                    cell=torch.tensor(snap["cell"], dtype=target_dtype),
+                    pbc=torch.tensor(snap["pbc"], dtype=torch.bool),
+                )
+                for snap in cached_snaps
+            ]
+
+        # Legacy fallback for saved datamodules without _sample_fake_frames:
+        # 1) check open datareader, 2) check in-memory dataset structures, 3) synthetic zeros.
+        sample_frames = []
+        if (
+            self.datareader is not None
+            and getattr(self.datareader, "u", None) is not None
+        ):
+            n_frames = min(2, self.datareader.get_total_frames())
+            if n_frames > 0:
+                trajs, _ = self.datareader.read([list(range(n_frames))], labeler_type="DUMMY")
+                sample_frames = trajs[0]
+
+        if not sample_frames:
+            for ds in (self.train_data, self.val_data, self.test_data, self.predict_data):
+                structs = getattr(ds, "structures", None)
+                if structs:
+                    sample_frames = list(structs[:2])
+                    break
+
         if not sample_frames:
             n_atoms = len(at_types)
             return [
                 System(
                     types=torch.tensor(at_types, dtype=torch.int32),
-                    positions=torch.zeros((n_atoms, 3), dtype=torch.get_default_dtype()),
-                    cell=torch.zeros((3, 3), dtype=torch.get_default_dtype()),
-                    pbc=torch.tensor([False, False, False]),
+                    positions=torch.zeros((n_atoms, 3), dtype=target_dtype),
+                    cell=torch.zeros((3, 3), dtype=target_dtype),
+                    pbc=torch.tensor([False, False, False], dtype=torch.bool),
                 )
             ]
+
         fake_systems = []
         for frame in sample_frames:
             cell_arr = np.asarray(frame.get_cell(), dtype=np.float64)
-            is_pbc = bool(np.any(cell_arr != 0))
+            has_cell = bool(np.any(cell_arr != 0))
+            raw_pbc = (
+                frame.get_pbc()
+                if hasattr(frame, "get_pbc")
+                else [has_cell, has_cell, has_cell]
+            )
+            pbc_flags = [bool(p) and has_cell for p in raw_pbc]
             fake_systems.append(
                 System(
                     types=torch.tensor(at_types, dtype=torch.int32),
-                    positions=torch.tensor(frame.positions, dtype=torch.get_default_dtype()),
-                    cell=torch.tensor(cell_arr, dtype=torch.get_default_dtype()),
-                    pbc=torch.tensor([is_pbc, is_pbc, is_pbc]),
+                    positions=torch.tensor(frame.positions, dtype=target_dtype),
+                    cell=torch.tensor(cell_arr, dtype=target_dtype),
+                    pbc=torch.tensor(pbc_flags, dtype=torch.bool),
                 )
             )
         return fake_systems

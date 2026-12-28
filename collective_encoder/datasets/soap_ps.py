@@ -75,6 +75,11 @@ class SoapPowerSpectrumDataset(Dataset, BaseDataset):
         Dataset.__init__(self)
         resolved_args = args if args is not None else dataset_args
         BaseDataset.__init__(self, args=resolved_args, **kwargs)
+        if not _FEATOMIC_AVAILABLE:
+            raise ImportError(
+                "SoapPowerSpectrumDataset requires 'featomic-torch' and 'metatensor-torch'. "
+                "Install the optional metatomic extras with `pip install collective-encoder[metatomic]`."
+            )
         if any([atom >= len(structures[0]) for atom in self.selected_atoms]):
             raise ValueError(f"Selected atom indices {self.selected_atoms} "
                              f"are out of bounds for structure with "
@@ -154,6 +159,7 @@ class SoapPowerSpectrumDataset(Dataset, BaseDataset):
 
         # sum the atoms dimension
         self.descriptors = self.descriptors.sum(dim=1)
+        self.descriptors = self.descriptors.to(dtype=self.dtype)
 
         self.num_inputs = self.descriptors.shape[-1]
         self.log_info(f"Each data point has input dimension {self.num_inputs}.")
@@ -227,6 +233,11 @@ class SoapPowerSpectrumDataset(Dataset, BaseDataset):
         MetatomicSoapPowerSpectrumDataset
             A dataset wrapper compatible with Metatomic pipelines.
         """
+        if not _FEATOMIC_AVAILABLE:
+            raise ImportError(
+                "SoapPowerSpectrumDataset.get_metatomic_dataprocessor() requires 'featomic-torch', "
+                "'metatensor-torch', and 'metatomic'."
+            )
         return MetatomicSoapPowerSpectrumDataset(self.spex,
                                                  self.selected_atoms,
                                                  included_types=self.included_types)
@@ -235,11 +246,17 @@ class SoapPowerSpectrumDataset(Dataset, BaseDataset):
 # Matatomic interface
 # ------------------------------------------------------------------
 
+_FEATOMIC_AVAILABLE = False
+featomic = None
+mts = None
+
 try:
     import featomic.torch
     import metatensor.torch as mts
     from metatensor.torch import Labels
     from metatomic.torch import ModelOutput, System
+
+    _FEATOMIC_AVAILABLE = True
 
     class MetatomicSoapPowerSpectrumDataset(torch.nn.Module):
         def __init__(self, spex,

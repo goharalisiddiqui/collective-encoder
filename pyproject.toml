@@ -65,6 +65,7 @@ dev = [
 ]
 sweeps = [
     "optuna>=4.0.0",
+    "optuna-integration>=4.0.0",
     "optuna-dashboard>=0.20.0",
     "plotly>=5.20.0",
     "tabulate>=0.9.0",
@@ -126,4 +127,3 @@ markers = [
     "integration: multi-component integration tests",
     "slow: tests that require external datasets or longer runtime",
 ]
-addopts = "--cov=collective_encoder --cov-report=html --cov-report=term"

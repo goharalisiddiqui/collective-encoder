@@ -62,5 +62,6 @@ datamodule_args:
       - type: FILTER
         args:
           label_index: 0
+          min_val: 0.0
           max_val: 2.5
 ```

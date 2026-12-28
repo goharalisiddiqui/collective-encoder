@@ -74,6 +74,11 @@ class SOAPDataset(Dataset, BaseDataset):
         Dataset.__init__(self)
         resolved_args = args if args is not None else dataset_args
         BaseDataset.__init__(self, args=resolved_args, **kwargs)
+        if not _FEATOMIC_AVAILABLE:
+            raise ImportError(
+                "SOAPDataset requires 'featomic-torch' and 'metatensor-torch'. "
+                "Install the optional metatomic extras with `pip install collective-encoder[metatomic]`."
+            )
         self.max_angular = max(self.angular_list)
         # initialize and store the featomic calculator inside the class
         self.spex = featomic.torch.SphericalExpansion(
@@ -146,6 +151,7 @@ class SOAPDataset(Dataset, BaseDataset):
 
         # flatten all but the first dimension
         self.descriptors = self.descriptors.reshape(self.descriptors.shape[0], -1)
+        self.descriptors = self.descriptors.to(dtype=self.dtype)
 
         self.num_inputs = self.descriptors.shape[-1]
         self.log_msg(f"Each data point has input dimension {self.num_inputs}.")
@@ -219,6 +225,11 @@ class SOAPDataset(Dataset, BaseDataset):
         MetatomicSOAPDataset
             A dataset wrapper compatible with Metatomic pipelines.
         """
+        if not _FEATOMIC_AVAILABLE:
+            raise ImportError(
+                "SOAPDataset.get_metatomic_dataprocessor() requires 'featomic-torch', "
+                "'metatensor-torch', and 'metatomic'."
+            )
         return MetatomicSOAPDataset(self.spex,
                                     self.selected_keys,
                                     self.selected_atoms,
@@ -228,11 +239,17 @@ class SOAPDataset(Dataset, BaseDataset):
 # Matatomic interface
 # ------------------------------------------------------------------
 
+_FEATOMIC_AVAILABLE = False
+featomic = None
+mts = None
+
 try:
     import featomic.torch
     import metatensor.torch as mts
     from metatensor.torch import Labels
     from metatomic.torch import ModelOutput, System
+
+    _FEATOMIC_AVAILABLE = True
 
 
     class MetatomicSOAPDataset(torch.nn.Module):

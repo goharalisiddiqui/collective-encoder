@@ -99,6 +99,7 @@ class DisentanglementPlotter(BaseTestPlotter):
         'confidence_level': None,
         'num_models': 10,
         'test_split': 0.3,
+        'seed': None,
         'factor_tolerances': 0.05,
         'variation_threshold': 0.1,
         'min_samples_warning': 200,
@@ -162,6 +163,8 @@ class DisentanglementPlotter(BaseTestPlotter):
 
         summary_results: Dict[str, Dict[str, Any]] = {}
 
+        raw_label_keys = set(labels.keys()) if isinstance(labels, dict) else None
+
         # 4. Execute each metric
         for m_key in selected_metrics:
             if m_key not in _METRIC_MAP:
@@ -169,16 +172,25 @@ class DisentanglementPlotter(BaseTestPlotter):
                 continue
 
             metric_cls = _METRIC_MAP[m_key]
-            sub_args = self._build_sub_metric_args(m_key, metric_cls, factors, l_dims)
+            sub_args = self._build_sub_metric_args(
+                m_key, metric_cls, factors, l_dims, raw_label_keys=raw_label_keys
+            )
 
             try:
                 sub_plotter = metric_cls(args=sub_args, run_dir=self.run_dir)
-                sub_plotter.outpath = os.path.join(self.outpath, m_key)
-                os.makedirs(sub_plotter.outpath, exist_ok=True)
+                default_sub_dir = sub_plotter.outpath
+                target_sub_dir = os.path.join(self.outpath, m_key)
+                sub_plotter.outpath = target_sub_dir
+                sub_plotter.output_dir = target_sub_dir
+                sub_plotter.run_dir = target_sub_dir
                 if hasattr(sub_plotter, "data_dir"):
-                    sub_plotter.data_dir = os.path.join(sub_plotter.outpath, "data")
-                    os.makedirs(sub_plotter.data_dir, exist_ok=True)
-                sub_plotter.results_file = os.path.join(sub_plotter.outpath, "results.txt")
+                    sub_plotter.data_dir = os.path.join(target_sub_dir, "data")
+                sub_plotter.results_file = os.path.join(target_sub_dir, "results.txt")
+                if default_sub_dir != target_sub_dir and os.path.isdir(default_sub_dir):
+                    try:
+                        os.rmdir(default_sub_dir)
+                    except OSError:
+                        pass
 
                 sub_plotter.plot(data=data, latent=latent, pred=pred, labels=labels, meta=meta)
 
@@ -291,6 +303,7 @@ class DisentanglementPlotter(BaseTestPlotter):
         metric_cls: Any,
         factors: List[str],
         l_dims: List[str],
+        raw_label_keys: Optional[set] = None,
     ) -> Dict[str, Any]:
         """
         Builds the argument dictionary for an individual sub-metric.
@@ -299,15 +312,20 @@ class DisentanglementPlotter(BaseTestPlotter):
           2. Top-level shared argument: `<param>` (e.g. `confidence_interval`)
           3. Metric class default value.
         """
+        user_labels_sel = getattr(self, "labels_selection", None)
+        transformed_vals = getattr(self, "transformed_values", None)
+        transformed_keys = (
+            set(transformed_vals.keys()) if isinstance(transformed_vals, dict) else set()
+        )
         sub_args: Dict[str, Any] = {
-            "labels_selection": dict(getattr(self, "labels_selection", None) or {}),
+            "labels_selection": dict(user_labels_sel or {}),
             "latents_selection": dict(getattr(self, "latents_selection", None) or {}),
             "meta_selection": (
                 dict(getattr(self, "meta_selection", None))
                 if isinstance(getattr(self, "meta_selection", None), dict)
                 else getattr(self, "meta_selection", None)
             ),
-            "transformed_values": getattr(self, "transformed_values", None),
+            "transformed_values": transformed_vals,
             "generative_factors": factors if factors else None,
             "latent_dimensions": l_dims if l_dims else None,
         }
@@ -320,9 +338,23 @@ class DisentanglementPlotter(BaseTestPlotter):
         if not sub_args["latents_selection"]:
             sub_args["latents_selection"] = None
 
-        for i, elem in enumerate(factors):
-            if elem not in sub_args["labels_selection"]:
-                sub_args["labels_selection"][elem] = elem
+        # Ensure raw inputs required by transformed_values are available in vals
+        # when the user did not supply an explicit labels_selection mapping.
+        if user_labels_sel is None and transformed_keys and raw_label_keys:
+            for raw_k in raw_label_keys:
+                if raw_k not in sub_args["labels_selection"]:
+                    sub_args["labels_selection"][raw_k] = raw_k
+
+        # Do not inject keys produced by transformed_values (or absent from raw labels)
+        # into labels_selection, which runs before add_transformed().
+        for elem in factors:
+            if elem in transformed_keys or elem in sub_args["labels_selection"]:
+                continue
+            if raw_label_keys is not None and elem not in raw_label_keys:
+                continue
+            sub_args["labels_selection"][elem] = elem
+        if not sub_args["labels_selection"]:
+            sub_args["labels_selection"] = None
 
         # Inspect all optional args defined on the target metric class
         class_optional_args = getattr(metric_cls, "_OPTIONAL_ARGS", {})

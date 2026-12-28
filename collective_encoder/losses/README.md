@@ -43,11 +43,11 @@ Losses are registered under the `"losses"` kind in [`__init__.py`](__init__.py) 
 | `CELossMSEDict` | `CELossMSEDict` | Dictionary-based MSE loss for multi-head outputs (e.g., bond lengths, angles, dihedrals in `BGE`). |
 | `CELossNLL` | `CELossNLL` | Gaussian Negative Log-Likelihood reconstruction loss (uses `meta["target_norm"]` when training time-lagged models). |
 | `CELossLatent` | `CELossLatent` | Supervises the latent space directly against target labels. |
-| `CELossSteric` | `CELossSteric` | Physics-informed loss penalizing non-bonded steric clashes on `output` (optional `bond_indices` excludes bonded pairs). |
-| `CELossBondDeviation` | `CELossBondDeviation` | Physics-informed loss penalizing covalent bond length deviations on `output`. |
-| `CELossKLDUniformGaussian` | `CELossKLDUniformGaussian` | Standard VAE Kullback-Leibler divergence against an isotropic Gaussian prior with optional KLD capacity schedulers (`fixed`, `linear`, `auto`), configurable `capacity_mode` (`hinge`, `burgess`, `free_bits`), and per-dimension KLD logging (`log_per_dim_kld`). |
-| `CELossKLDGaussianMixture` | `CELossKLDGaussianMixture` | KLD against a multi-component Gaussian Mixture prior (`n_components`). |
-| `CELossDeepTICA` | `CELossDeepTICA` | Differentiable Deep-TICA / VAMP-2 kinetic spectral loss on time-lagged encoder pairs (`meta["h_t"]`, `meta["h_lag"]`). Supports `tica_mode` (`"tica"` or `"vamp2"`), `reversible`, `epsilon`, `center`, `n_components`, and `score_power`. |
+| `CELossSteric` | `CELossSteric` | Physics-informed loss penalizing non-bonded steric clashes on `output` via a smooth $C^1$ quadratic hinge $\max(0, 0.5 R_{\text{cov}} - d)^2$ (optional `bond_indices` excludes bonded pairs; pair indices are cached as buffers). |
+| `CELossBondDeviation` | `CELossBondDeviation` | Physics-informed loss penalizing covalent bond length deviations on `output` (bond pair indices are cached as buffers). |
+| `CELossKLDUniformGaussian` | `CELossKLDUniformGaussian` | Standard VAE Kullback-Leibler divergence against an isotropic Gaussian prior with optional KLD capacity schedulers (`fixed`, `linear`, `auto` with checkpoint state persistence and NaN-safe updates), configurable `capacity_mode` (`hinge`, `burgess`, `free_bits`), and per-dimension KLD logging (`log_per_dim_kld`). |
+| `CELossKLDGaussianMixture` | `CELossKLDGaussianMixture` | Monte-Carlo KLD against a multi-component Gaussian Mixture prior (`n_components`), reading `meta.get("z_sample", latent)`. |
+| `CELossDeepTICA` | `CELossDeepTICA` | Differentiable Deep-TICA / VAMP-2 kinetic spectral loss on time-lagged encoder pairs (`meta["h_t"]`, `meta["h_lag"]`). Supports `tica_mode` (`"tica"` or `"vamp2"`), `reversible`, `epsilon`, `center`, `n_components`, `score_power`, `allow_small_batch` (`False` by default; `True` inside `DeepTICA`), and automatic `fp32` linalg upcasting under `bf16`/`fp16`. |
 
 ### `CELossDeepTICA`: Reversible `"tica"` vs. Non-Reversible `"vamp2"`
 

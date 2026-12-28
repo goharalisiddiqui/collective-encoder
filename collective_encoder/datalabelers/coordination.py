@@ -92,11 +92,19 @@ class CoordinationCountLabeler(MDALabeler):
         """
         centers = self.centers
         neighbors = self.neighbors
-        box = (
-            self.universe.dimensions
-            if getattr(self, "universe", None) is not None
-            else self.box
-        )
+        if getattr(self, "universe", None) is not None:
+            box = self._get_valid_pbc_box(self.universe, use_pbc=True)
+        else:
+            raw_box = self.box
+            if raw_box is not None:
+                arr = np.asarray(raw_box, dtype=np.float64)
+                box = (
+                    raw_box
+                    if arr.size >= 3 and np.all(np.isfinite(arr[:3])) and np.all(arr[:3] > 0.0)
+                    else None
+                )
+            else:
+                box = None
 
         # Vectorized distance matrix of shape (n_centers, n_neighbors)
         dist_mat = mda.lib.distances.distance_array(

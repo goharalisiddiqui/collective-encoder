@@ -1,4 +1,5 @@
 import os
+import tempfile
 from multiprocessing import Pool
 from typing import Any, Dict, List, Optional, Tuple, Union
 
@@ -239,7 +240,7 @@ class BondGraphDataset(BaseGraphDataset):
         return item.clone() if torch.is_tensor(item) else np.array(item, copy=True)
 
     def _compute_graph(self, idx: int) -> Data:
-        graph = _compute_graph(self.structures[idx], self.bond_indices)
+        graph = _compute_graph(self.structures[idx], self.bond_indices, dtype=self.dtype)
         lbl = self._get_label_at(idx)
         if lbl is not None:
             _attach_graph_label(graph, lbl, self.dtype, prefix=self._GRAPH_LABEL_PREFIX)
@@ -285,11 +286,17 @@ class BondGraphDataset(BaseGraphDataset):
                     )
 
     def _precompute_graphs(self):
-        precomputed_graphs_dir = os.path.join(self.run_dir, f"precomputed_graphs_{self.tag}")
+        base_dir = self.run_dir
+        if base_dir is None:
+            base_dir = tempfile.mkdtemp(prefix="ce_precomputed_graphs_")
+            self.log_warn(
+                f"run_dir is None; storing precomputed graphs in temporary directory '{base_dir}'."
+            )
+        precomputed_graphs_dir = os.path.join(base_dir, f"precomputed_graphs_{self.tag}")
         if self.tag is not None and not os.path.exists(precomputed_graphs_dir):
             os.makedirs(precomputed_graphs_dir, exist_ok=True)
         else:
-            precomputed_graphs_dir = create_rundir(self.run_dir, "precomputed_graphs", 0, overwrite=False)
+            precomputed_graphs_dir = create_rundir(base_dir, "precomputed_graphs", 0, overwrite=False)
 
         labels_list = [self._get_label_at(i) for i in range(self.len())]
         items = [(idx, struct, lbl)
@@ -298,7 +305,7 @@ class BondGraphDataset(BaseGraphDataset):
         if not self.parallel:
             for idx, structure, label in tqdm(items, desc="Precomputing graphs",
                                               disable=not self.verbose, dynamic_ncols=True):
-                graph = _compute_graph(structure, self.bond_indices)
+                graph = _compute_graph(structure, self.bond_indices, dtype=self.dtype)
                 if label is not None:
                     _attach_graph_label(graph, label, self.dtype, prefix=self._GRAPH_LABEL_PREFIX)
                 torch.save(graph, os.path.join(precomputed_graphs_dir, f"graph_{idx}.pt"))

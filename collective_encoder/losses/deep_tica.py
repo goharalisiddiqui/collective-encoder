@@ -50,6 +50,9 @@ class CELossDeepTICA(CELossBase):
         - ``score_power`` (float, default ``2.0``): Exponent ``p`` applied to
           eigenvalues / singular values (``2.0`` gives VAMP-2 / Bonati
           Deep-TICA; ``1.0`` gives linear eigenvalue sum).
+        - ``allow_small_batch`` (bool, default ``False``): When ``True``,
+          returns a differentiable zero loss instead of raising ``ValueError``
+          if a trailing batch has fewer than 2 samples.
     **kwargs
         Additional runtime metadata forwarded to :class:`CELossBase`.
     """
@@ -63,6 +66,7 @@ class CELossDeepTICA(CELossBase):
         "center": True,
         "n_components": None,
         "score_power": 2.0,
+        "allow_small_batch": False,
     })
 
     def __init__(self, args: Dict[str, Any] = None, **kwargs) -> None:
@@ -90,6 +94,7 @@ class CELossDeepTICA(CELossBase):
             self.raise_error(f"epsilon must be > 0, got {self.epsilon}.")
 
         self.center = bool(self.center)
+        self.allow_small_batch = bool(self.allow_small_batch)
         self.score_power = float(self.score_power)
         if self.score_power <= 0.0:
             self.raise_error(f"score_power must be > 0, got {self.score_power}.")
@@ -166,6 +171,14 @@ class CELossDeepTICA(CELossBase):
                 f"CELossDeepTICA requires batch size >= 2 to estimate covariances, "
                 f"got {n_samples}."
             )
+
+        # Upcast low-precision (bf16/fp16) inputs to float32 for linalg ops
+        # (cholesky, solve_triangular, eigvalsh, svdvals) which lack 16-bit kernels.
+        if h_t.dtype in (torch.bfloat16, torch.float16):
+            h_t = h_t.to(dtype=torch.float32)
+            h_lag = h_lag.to(dtype=torch.float32)
+        elif h_lag.dtype != h_t.dtype:
+            h_lag = h_lag.to(dtype=h_t.dtype)
 
         eye = torch.eye(k_dim, dtype=h_t.dtype, device=h_t.device)
 
@@ -274,7 +287,35 @@ class CELossDeepTICA(CELossBase):
                 "CELossDeepTICA requires 'h_t' and 'h_lag' tensors in meta."
             )
 
-        whitened = self._compute_whitened_matrix(meta["h_t"], meta["h_lag"])
+        h_t = meta["h_t"]
+        h_lag = meta["h_lag"]
+        if (
+            self.allow_small_batch
+            and isinstance(h_t, torch.Tensor)
+            and isinstance(h_lag, torch.Tensor)
+            and h_t.ndim == 2
+            and h_lag.ndim == 2
+            and h_t.shape == h_lag.shape
+            and h_t.shape[0] < 2
+        ):
+            out_dtype = (
+                torch.float32
+                if h_t.dtype in (torch.bfloat16, torch.float16)
+                else h_t.dtype
+            )
+            loss = (h_t.to(dtype=out_dtype).sum() + h_lag.to(dtype=out_dtype).sum()) * 0.0
+            k_dim = int(h_t.shape[1])
+            n_comp = k_dim if self.n_components is None else min(self.n_components, k_dim)
+            zero_val = torch.zeros((), dtype=out_dtype, device=h_t.device)
+            loss_meta: Dict[str, Any] = {
+                "vamp2_score": zero_val,
+                "eigval_sum": zero_val,
+            }
+            for idx in range(n_comp):
+                loss_meta[f"eigval_{idx}"] = zero_val
+            return loss, loss_meta
+
+        whitened = self._compute_whitened_matrix(h_t, h_lag)
         score, spectrum = self._score_and_spectrum(whitened)
         loss = -score
 

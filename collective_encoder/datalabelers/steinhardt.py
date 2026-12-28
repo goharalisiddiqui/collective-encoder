@@ -115,11 +115,7 @@ class SteinhardtOrderParameterLabeler(MDALabeler):
         n_centers = len(self.centers)
         cutoff = float(self.cutoff_distance)
 
-        box = (
-            self.centers.universe.dimensions
-            if (self.use_pbc and hasattr(self.centers.universe, "dimensions"))
-            else None
-        )
+        box = self._get_valid_pbc_box(self.centers.universe, use_pbc=self.use_pbc)
 
         # Capped distance neighbor search
         pairs, dists = mda.lib.distances.capped_distance(

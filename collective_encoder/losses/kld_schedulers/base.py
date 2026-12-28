@@ -68,3 +68,25 @@ class KLDSchedulerBase(CEModule, ABC):
             The Lightning module currently being trained.
         """
         pass
+
+    def state_dict(self) -> dict:
+        """
+        Return a dictionary of serializable scalar scheduler state.
+
+        Returns
+        -------
+        dict of str to float or int
+            Mapping of internal scheduler state keys to scalar numeric values.
+        """
+        return {}
+
+    def load_state_dict(self, state: dict) -> None:
+        """
+        Restore internal scheduler state from a previously saved state dictionary.
+
+        Parameters
+        ----------
+        state : dict of str to float or int
+            State dictionary produced by :meth:`state_dict`.
+        """
+        pass

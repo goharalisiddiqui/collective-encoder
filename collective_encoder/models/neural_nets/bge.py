@@ -151,11 +151,15 @@ class BondGraphEncoderDecoder(CENetBase):
             'uncertainty_weighting': bool(self.uncertainty_weighting),
             'log_var_clamp': uw_args.get('log_var_clamp', (-6.0, 6.0)),
         }, **kwargs)
-        self.losses = {
-            'encdec': encdec_loss,
-        }
+        # Re-register losses after encdec_loss so legacy checkpoint parameter
+        # name 'encdec_loss.log_vars' remains primary in named_parameters().
+        if "losses" in self._modules:
+            del self._modules["losses"]
         if self.uncertainty_weighting:
             self.encdec_loss = encdec_loss
+        self.losses = nn.ModuleDict({
+            'encdec': encdec_loss,
+        })
         if self.loss_latent_weight > 0.0:
             self.losses['latent'] = CELossLatent({}, **kwargs)
 
@@ -166,11 +170,9 @@ class BondGraphEncoderDecoder(CENetBase):
                 'keys': self.out_labels,
                 }, **kwargs)
         }
-        self.test_metrics = {
-            'mae': CEMetricMAEDict({
-                'keys': self.out_labels,
-                }, **kwargs)
-        }
+        self.test_metrics['mae'] = CEMetricMAEDict(
+            {'keys': self.out_labels}, **kwargs
+        )
 
     def get_norm_len(self):
         return self.encoder_args['node_feat'] + self.encoder_args['edge_feat']
@@ -265,10 +267,15 @@ class BondGraphEncoderDecoder(CENetBase):
                                     required_keys=['template_data',
                                                    'label_indices'])
         decoder_kwargs = {
-            k: v for k, v in self.decoder_args.items() if k != 'template_khop'
+            k: v
+            for k, v in self.decoder_args.items()
+            if k not in ("template_khop", "out_labels")
         }
-        self.decoder_net = BondGraphDecoder(**decoder_kwargs,
-                                            latent_dim=self.latent_dim)
+        self.decoder_net = BondGraphDecoder(
+            **decoder_kwargs,
+            latent_dim=self.latent_dim,
+            out_labels=self.out_labels,
+        )
 
     def _init_automorphism_aligner(self) -> None:
         """Initialize the optional :class:`AutomorphismAligner` for symmetry-aligned training."""
@@ -352,19 +359,22 @@ class BondGraphEncoderDecoder(CENetBase):
     # ------------------------------------------------------------------
 
     def _normalize(self, x):
-        """Normalize node and edge attributes of a PyG Data object in-place.
+        """Normalize node and edge attributes on a cloned PyG Data/Batch object.
 
         Concatenated ``Mean``/``Range`` buffers are split by node/edge dimension.
-        Skips if already normalized (tracked via ``x._normalized``).
+        Clones ``x`` before updating attributes so caller-owned graphs are never
+        mutated in-place. Skips if already normalized (tracked via
+        ``x._normalized``).
         """
-        data = x
         if not self.normIn:
-            return data
+            return x
         if not self.normSet:
             self.set_norm()
 
-        if getattr(data, '_normalized', False):
-            return data
+        if getattr(x, '_normalized', False):
+            return x
+
+        data = x.clone() if hasattr(x, "clone") and callable(x.clone) else x
 
         node_dim = self.encoder_args['node_feat']
         edge_dim = self.encoder_args['edge_feat']
@@ -376,18 +386,18 @@ class BondGraphEncoderDecoder(CENetBase):
         if hasattr(data, 'x') and data.x is not None:
             if data.x.size(-1) != node_dim:
                 raise ValueError(f"Node feature dim mismatch: data.x={data.x.size(-1)} expected={node_dim}")
-            if data.x.dtype != mean_node.dtype:
-                mean_node = mean_node.to(data.x.dtype)
-                range_node = range_node.to(data.x.dtype)
+            if data.x.dtype != mean_node.dtype or data.x.device != mean_node.device:
+                mean_node = mean_node.to(device=data.x.device, dtype=data.x.dtype)
+                range_node = range_node.to(device=data.x.device, dtype=data.x.dtype)
             data.x = (data.x - mean_node.view(1, -1)) / range_node.view(1, -1)
 
         if hasattr(data, 'edge_attr') and data.edge_attr is not None:
             if data.edge_attr.size(-1) < edge_dim:
                 raise ValueError(f"Edge feature dim mismatch: edge_attr={data.edge_attr.size(-1)} expected>={edge_dim}")
             ea = data.edge_attr
-            if ea.dtype != mean_edge.dtype:
-                mean_edge = mean_edge.to(ea.dtype)
-                range_edge = range_edge.to(ea.dtype)
+            if ea.dtype != mean_edge.dtype or ea.device != mean_edge.device:
+                mean_edge = mean_edge.to(device=ea.device, dtype=ea.dtype)
+                range_edge = range_edge.to(device=ea.device, dtype=ea.dtype)
             head = (ea[:, :edge_dim] - mean_edge.view(1, -1)) / range_edge.view(1, -1)
             data.edge_attr = torch.cat([head, ea[:, edge_dim:]], dim=-1) if ea.size(-1) > edge_dim else head
 
@@ -395,15 +405,16 @@ class BondGraphEncoderDecoder(CENetBase):
         return data
 
     def _denormalize(self, x):
-        """Inverse of :meth:`normalize` for a Data object."""
-        data = x
+        """Inverse of :meth:`normalize` for a Data object (non-mutating)."""
         if not self.normIn:
-            return data
+            return x
         if not self.normSet:
             self.set_norm()
 
-        if not getattr(data, '_normalized', False):
-            return data
+        if not getattr(x, '_normalized', False):
+            return x
+
+        data = x.clone() if hasattr(x, "clone") and callable(x.clone) else x
 
         node_dim = self.encoder_args['node_feat']
         edge_dim = self.encoder_args['edge_feat']
@@ -413,17 +424,17 @@ class BondGraphEncoderDecoder(CENetBase):
         range_edge = self.Range[node_dim:node_dim + edge_dim]
 
         if hasattr(data, 'x') and data.x is not None:
-            if data.x.dtype != mean_node.dtype:
-                mean_node = mean_node.to(data.x.dtype)
-                range_node = range_node.to(data.x.dtype)
+            if data.x.dtype != mean_node.dtype or data.x.device != mean_node.device:
+                mean_node = mean_node.to(device=data.x.device, dtype=data.x.dtype)
+                range_node = range_node.to(device=data.x.device, dtype=data.x.dtype)
             data.x = data.x * range_node.view(1, -1) + mean_node.view(1, -1)
 
         if hasattr(data, 'edge_attr') and data.edge_attr is not None:
             ea = data.edge_attr
             if ea.size(-1) >= edge_dim:
-                if ea.dtype != mean_edge.dtype:
-                    mean_edge = mean_edge.to(ea.dtype)
-                    range_edge = range_edge.to(ea.dtype)
+                if ea.dtype != mean_edge.dtype or ea.device != mean_edge.device:
+                    mean_edge = mean_edge.to(device=ea.device, dtype=ea.dtype)
+                    range_edge = range_edge.to(device=ea.device, dtype=ea.dtype)
                 head = ea[:, :edge_dim] * range_edge.view(1, -1) + mean_edge.view(1, -1)
                 data.edge_attr = torch.cat([head, ea[:, edge_dim:]], dim=-1) if ea.size(-1) > edge_dim else head
 

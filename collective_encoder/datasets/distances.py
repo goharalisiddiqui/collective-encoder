@@ -165,7 +165,10 @@ class DistancesDataset(Dataset, BaseDataset):
         tuple
             Tuple of (distances_array, labels_array).
         """
-        return np.array([d.numpy() for d in self.distances]), np.array([lbl.numpy() for lbl in self.labels])
+        return (
+            np.array([self._tensor_to_numpy(d) for d in self.distances]),
+            np.array([self._tensor_to_numpy(lbl) for lbl in self.labels]),
+        )
 
     def get_norm_data(self):
         """
@@ -176,7 +179,7 @@ class DistancesDataset(Dataset, BaseDataset):
         numpy.ndarray
             Data to be normalized.
         """
-        return np.array([d.numpy() for d in self.distances])
+        return np.array([self._tensor_to_numpy(d) for d in self.distances])
 
     def get_metatomic_dataprocessor(self):
         """

@@ -133,15 +133,27 @@ class DisentanglementFactorMetric(BaseDisentanglementMetric):
         2. Gathers batches of size L for each fixed factor and calculates per-dimension variance.
         3. Identifies d* = argmin_d Var(z_hat_d) as feature X, and factor index k as label y.
         """
-        rng = np.random.default_rng()
+        rng = self._get_rng()
         factor_names = list(factor_dict.keys())
         num_samples, num_latents = latent_array.shape
 
         # Step 1: Global representation normalization by empirical standard deviation
         global_std = np.std(latent_array, axis=0, ddof=1 if num_samples > 1 else 0)
-        # Avoid division by zero for inactive/constant dimensions
-        global_std = np.where(global_std > 1e-12, global_std, 1.0)
-        norm_latents = latent_array / global_std
+        # Identify active (non-constant / unpruned) latent dimensions
+        active_mask = global_std > 1e-12
+        if not np.any(active_mask):
+            self.log_warn(
+                "All latent dimensions have zero variance (std <= 1e-12); "
+                "cannot compute FactorVAE metric."
+            )
+            return (
+                np.empty((0, 1), dtype=int),
+                np.empty(0, dtype=int),
+                {},
+                {"global_std": global_std, "active_mask": active_mask},
+            )
+        global_std_safe = np.where(active_mask, global_std, 1.0)
+        norm_latents = latent_array / global_std_safe
 
         factor_matrix = np.column_stack([factor_dict[k] for k in factor_names])
         num_factors = len(factor_names)
@@ -156,7 +168,8 @@ class DisentanglementFactorMetric(BaseDisentanglementMetric):
             "factor_batches": {},
             "variance_profiles": {},
             "norm_latents": norm_latents,
-            "global_std": global_std,
+            "global_std": global_std_safe,
+            "active_mask": active_mask,
         }
 
         for k_idx, factor_name in enumerate(factor_names):
@@ -208,8 +221,10 @@ class DisentanglementFactorMetric(BaseDisentanglementMetric):
                 batch_latents = sorted_latents[batch_idx]
                 batch_var = np.var(batch_latents, axis=0, ddof=1 if len(batch_idx) > 1 else 0)
 
-                # Feature: index of dimension with lowest variance
-                min_dim = int(np.argmin(batch_var))
+                # Feature: index of active dimension with lowest variance
+                # (exclude constant/pruned dimensions with global std <= 1e-12)
+                masked_var = np.where(active_mask, batch_var, np.inf)
+                min_dim = int(np.argmin(masked_var))
 
                 batches_indices.append(sort_order[batch_idx])
                 batches_variances.append(batch_var)
@@ -283,8 +298,9 @@ class DisentanglementFactorMetric(BaseDisentanglementMetric):
         f_x = factor_dict[f_x_name]
         f_y = factor_dict[f_y_name]
 
+        rng = self._get_rng()
         bg_subsample = min(5000, len(f_x))
-        bg_idx = np.random.choice(len(f_x), size=bg_subsample, replace=False)
+        bg_idx = rng.choice(len(f_x), size=bg_subsample, replace=False)
         ax1.scatter(f_x[bg_idx], f_y[bg_idx], c='lightgray', s=8, alpha=0.3, label='Dataset Samples')
 
         for k_idx, fname in enumerate(factor_names):
@@ -293,7 +309,7 @@ class DisentanglementFactorMetric(BaseDisentanglementMetric):
                 continue
 
             num_disp_batches = min(50, len(batches))
-            disp_batch_idx = np.random.choice(len(batches), size=num_disp_batches, replace=False)
+            disp_batch_idx = rng.choice(len(batches), size=num_disp_batches, replace=False)
             sampled_pts = np.unique(np.concatenate([batches[b] for b in disp_batch_idx]))
 
             color = colors[k_idx % len(colors)]

@@ -114,7 +114,8 @@ class DeepTICA(CENetBase):
                 "encoder_network must be a non-empty sequence of positive integers."
             )
 
-        self.encoder_layers = [int(self.datapoint_shape[0])] + [
+        self.input_dim = int(np.prod(self.datapoint_shape))
+        self.encoder_layers = [self.input_dim] + [
             int(width) for width in self.encoder_network
         ]
         self.n_basis = int(self.encoder_layers[-1])
@@ -152,8 +153,9 @@ class DeepTICA(CENetBase):
             "tica_timescales", torch.zeros(self.latent_dim, dtype=TENSOR_PRECISION)
         )
         self.register_buffer("tica_fitted", torch.tensor(False, dtype=torch.bool))
+        self._tica_head_epoch: int = -1
 
-        self.losses = {
+        self.losses = torch.nn.ModuleDict({
             "tica_loss": CELossDeepTICA(
                 {
                     "tica_mode": self.tica_mode,
@@ -162,13 +164,15 @@ class DeepTICA(CENetBase):
                     "center": self.tica_center,
                     "n_components": self.latent_dim,
                     "score_power": self.tica_score_power,
+                    "allow_small_batch": True,
                 },
                 **kwargs,
             )
-        }
-        # Encoder-only model (output=None): no reconstruction MAE metric.
+        })
+        # Encoder-only model (output=None): remove reconstruction MAE metric
+        # while preserving any user-configured extra_test_metrics (e.g. KLD).
         self.metrics = {}
-        self.test_metrics = {}
+        self.test_metrics.pop("mae", None)
 
     # ------------------------------------------------------------------
     # Network & Normalization
@@ -184,7 +188,25 @@ class DeepTICA(CENetBase):
         )
 
     def get_norm_len(self) -> int:
-        return int(self.datapoint_shape[0])
+        return int(np.prod(self.datapoint_shape))
+
+    @staticmethod
+    def _flatten_input(x: torch.Tensor) -> torch.Tensor:
+        """Flatten multi-dimensional inputs such as ``(B, N_atoms, 3)`` to ``(B, -1)``.
+
+        Parameters
+        ----------
+        x : torch.Tensor
+            Input tensor with batch dimension first.
+
+        Returns
+        -------
+        torch.Tensor
+            2D feature tensor of shape ``(B, input_dim)``.
+        """
+        if x.ndim > 2:
+            return x.reshape(x.shape[0], -1)
+        return x
 
     def _validate_norm_sizes(self, Mean: torch.Tensor, Range: torch.Tensor) -> None:
         expected_numel = int(np.prod(self.datapoint_shape))
@@ -196,13 +218,29 @@ class DeepTICA(CENetBase):
             )
 
     def _normalize(self, x: torch.Tensor) -> torch.Tensor:
-        mean_expanded = self.Mean.view(1, *(x.shape[1:])).expand(x.shape)
-        range_expanded = self.Range.view(1, *(x.shape[1:])).expand(x.shape)
+        mean_expanded = (
+            self.Mean.to(device=x.device, dtype=x.dtype)
+            .reshape(1, *(x.shape[1:]))
+            .expand(x.shape)
+        )
+        range_expanded = (
+            self.Range.to(device=x.device, dtype=x.dtype)
+            .reshape(1, *(x.shape[1:]))
+            .expand(x.shape)
+        )
         return (x - mean_expanded) / range_expanded
 
     def _denormalize(self, x: torch.Tensor) -> torch.Tensor:
-        mean_expanded = self.Mean.view(1, *(x.shape[1:])).expand(x.shape)
-        range_expanded = self.Range.view(1, *(x.shape[1:])).expand(x.shape)
+        mean_expanded = (
+            self.Mean.to(device=x.device, dtype=x.dtype)
+            .reshape(1, *(x.shape[1:]))
+            .expand(x.shape)
+        )
+        range_expanded = (
+            self.Range.to(device=x.device, dtype=x.dtype)
+            .reshape(1, *(x.shape[1:]))
+            .expand(x.shape)
+        )
         return x * range_expanded + mean_expanded
 
     # ------------------------------------------------------------------
@@ -215,14 +253,14 @@ class DeepTICA(CENetBase):
         Parameters
         ----------
         x_norm : torch.Tensor
-            Normalized input tensor of shape ``(B, D)``.
+            Normalized input tensor of shape ``(B, D)`` or ``(B, ...)``.
 
         Returns
         -------
         torch.Tensor
             Deterministic nonlinear basis features of shape ``(B, n_basis)``.
         """
-        return self.encoder_net(x_norm)
+        return self.encoder_net(self._flatten_input(x_norm))
 
     def project_basis(self, h: torch.Tensor) -> torch.Tensor:
         """Project nonlinear basis features onto the collective variable space.
@@ -312,7 +350,7 @@ class DeepTICA(CENetBase):
     def _step(self, batch, stage: str) -> torch.Tensor:
         data, labels, target = self._unpack_batch(batch)
         is_lagged = target is not data
-        target_dtype = self.dtype
+        target_dtype = self._get_model_dtype()
         if isinstance(target_dtype, torch.dtype) and target_dtype.is_floating_point:
             data = self._cast_floating_tensors(data, target_dtype)
             labels = self._cast_floating_tensors(labels, target_dtype)
@@ -340,15 +378,35 @@ class DeepTICA(CENetBase):
 
         if stage == "test":
             output, latent, meta = self(data)
+            if is_lagged:
+                meta["target"] = target
+                meta["target_norm"] = self.normalize(target) if self.normIn else target
             labels = self._align_targets(output, labels, meta, stage=stage)
             with torch.no_grad():
-                if output is not None and self.test_metrics:
-                    self._multiple_calculate(
-                        data, latent, output, labels, meta, self.test_metrics, stage, batch_size
+                if self.test_metrics:
+                    active_metrics = (
+                        self.test_metrics
+                        if output is not None
+                        else {
+                            k: fn
+                            for k, fn in self.test_metrics.items()
+                            if not getattr(fn, "_REQUIRES_OUTPUT", False)
+                        }
                     )
+                    if active_metrics:
+                        self._multiple_calculate(
+                            data,
+                            latent,
+                            output,
+                            labels,
+                            meta,
+                            active_metrics,
+                            stage,
+                            batch_size,
+                        )
             if len(self.test_plotters) > 0:
                 self._plot_test_batch(data, latent, output, labels, meta)
-            return torch.tensor(0.0, device=self.device, dtype=self.dtype)
+            return torch.tensor(0.0, device=self.device, dtype=target_dtype)
 
         if not is_lagged:
             self.raise_error(
@@ -403,16 +461,40 @@ class DeepTICA(CENetBase):
         DeepTICA
             This model instance (``self``) with updated persistent TICA buffers.
         """
+        if self.normIn and not self.normSet:
+            self.set_norm(datamodule)
+
         was_training = self.training
         self.eval()
         device = self.tica_mean.device
         buf_dtype = self.tica_mean.dtype
+        model_dtype = self._get_model_dtype()
+
+        if (
+            hasattr(datamodule, "get_dataloader")
+            and getattr(datamodule, "train_data", None) is not None
+            and hasattr(datamodule, "batch_size")
+        ):
+            train_ds = (
+                datamodule._wrap_time_lagged(datamodule.train_data, apply_symmetric=True)
+                if hasattr(datamodule, "_wrap_time_lagged")
+                else datamodule.train_data
+            )
+            loader = datamodule.get_dataloader(
+                train_ds,
+                datamodule.batch_size,
+                shuffle=False,
+                persistent_workers=False,
+                drop_last=False,
+            )
+        else:
+            loader = datamodule.train_dataloader()
 
         h0_chunks = []
         h1_chunks = []
         try:
             with torch.no_grad():
-                for batch in datamodule.train_dataloader():
+                for batch in loader:
                     data, _, target = self._unpack_batch(batch)
                     if target is data:
                         self.log_warn(
@@ -420,8 +502,8 @@ class DeepTICA(CENetBase):
                             once=True,
                         )
                         return self
-                    data = data.to(device=device, dtype=buf_dtype)
-                    target = target.to(device=device, dtype=buf_dtype)
+                    data = data.to(device=device, dtype=model_dtype)
+                    target = target.to(device=device, dtype=model_dtype)
                     h0_chunks.append(self._encode_basis(self.normalize(data)).double().cpu())
                     h1_chunks.append(self._encode_basis(self.normalize(target)).double().cpu())
         finally:
@@ -491,6 +573,22 @@ class DeepTICA(CENetBase):
         dm = getattr(trainer, "datamodule", None) if trainer is not None else None
         if dm is not None and int(getattr(dm, "lag", 0) or 0) > 0:
             self.fit_tica_head(dm)
+            self._tica_head_epoch = int(getattr(self, "current_epoch", -1))
+
+    def on_train_end(self) -> None:
+        """Ensure the linear TICA head is fitted and up to date at the end of training.
+
+        Handles runs where validation was skipped (``limit_val_batches=0``) or
+        ran less frequently than every epoch (``check_val_every_n_epoch > 1``).
+        """
+        trainer = getattr(self, "_trainer", None)
+        dm = getattr(trainer, "datamodule", None) if trainer is not None else None
+        if dm is None or int(getattr(dm, "lag", 0) or 0) <= 0:
+            return
+        cur_epoch = int(getattr(self, "current_epoch", -1))
+        if not bool(self.tica_fitted.item()) or self._tica_head_epoch != cur_epoch:
+            self.fit_tica_head(dm)
+            self._tica_head_epoch = cur_epoch
 
     def print_hparams(self) -> None:
         super().print_hparams()
@@ -614,6 +712,14 @@ class VDeepTICA(DeepTICA):
         self.losses["reg_loss"] = create_kld_loss(
             self.kld_type, self.kld_args, **kwargs
         )
+        if self.project_tica:
+            self.log_warn(
+                "VDeepTICA initialized with project_tica=True: exported latent "
+                "outputs are rotated by the linear TICA head, while "
+                "meta['mu_latent'] and meta['logvar_latent'] remain in the "
+                "unrotated encoder basis for diagonal KLD regularization.",
+                once=True,
+            )
 
     def init_network(self) -> None:
         self.encoder_net = VariationalNN(
@@ -645,13 +751,13 @@ class VDeepTICA(DeepTICA):
         return mu + eps * std
 
     def _encode_basis(self, x_norm: torch.Tensor) -> torch.Tensor:
-        mu, _ = self.encoder_net(x_norm)
+        mu, _ = self.encoder_net(self._flatten_input(x_norm))
         return mu
 
     def encoder(
         self, x: torch.Tensor
     ) -> Tuple[torch.Tensor, Dict[str, Any]]:
-        mu, logvar = self.encoder_net(x)
+        mu, logvar = self.encoder_net(self._flatten_input(x))
         z = self.project_basis(mu)
         return z, {
             "h_raw": mu,
@@ -666,11 +772,15 @@ class VDeepTICA(DeepTICA):
     ) -> Tuple[torch.Tensor, Dict[str, Any]]:
         x_t_norm = self.normalize(data)
         x_lag_norm = self.normalize(target)
-        mu_t, logvar_t = self.encoder_net(x_t_norm)
-        mu_lag, logvar_lag = self.encoder_net(x_lag_norm)
+        mu_t, logvar_t = self.encoder_net(self._flatten_input(x_t_norm))
+        mu_lag, logvar_lag = self.encoder_net(self._flatten_input(x_lag_norm))
 
-        z_t = self.reparametrize(mu_t, logvar_t)
-        z_lag = self.reparametrize(mu_lag, logvar_lag)
+        if self.training:
+            z_t = self.reparametrize(mu_t, logvar_t)
+            z_lag = self.reparametrize(mu_lag, logvar_lag)
+        else:
+            z_t = mu_t
+            z_lag = mu_lag
         latent_out = self.project_basis(mu_t)
 
         meta: Dict[str, Any] = {
@@ -761,11 +871,11 @@ class MetatomicModelDeepTICA(torch.nn.Module):
         self,
         encoder: torch.nn.Module,
         normIn: bool = False,
-        dmean: torch.Tensor = torch.zeros(1),
-        drange: torch.Tensor = torch.ones(1),
+        dmean: Optional[torch.Tensor] = None,
+        drange: Optional[torch.Tensor] = None,
         project_tica: bool = True,
-        tica_mean: torch.Tensor = torch.zeros(1),
-        tica_components: torch.Tensor = torch.ones((1, 1)),
+        tica_mean: Optional[torch.Tensor] = None,
+        tica_components: Optional[torch.Tensor] = None,
         latent_dim: int = 1,
     ) -> None:
         """Initialize the Metatomic Deep-TICA inference wrapper.
@@ -776,16 +886,17 @@ class MetatomicModelDeepTICA(torch.nn.Module):
             Deterministic encoder returning a basis tensor of shape ``(B, K)``.
         normIn : bool, default=False
             Whether to normalize inputs before encoding.
-        dmean : torch.Tensor
-            Input feature mean buffer.
-        drange : torch.Tensor
-            Input feature scale buffer.
+        dmean : torch.Tensor, optional
+            Input feature mean buffer. Defaults to ``torch.zeros(1)``.
+        drange : torch.Tensor, optional
+            Input feature scale buffer. Defaults to ``torch.ones(1)``.
         project_tica : bool, default=True
             Whether to apply ``(h - tica_mean) @ tica_components``.
-        tica_mean : torch.Tensor
-            TICA basis mean buffer of shape ``(K,)``.
-        tica_components : torch.Tensor
-            TICA projection matrix of shape ``(K, latent_dim)``.
+        tica_mean : torch.Tensor, optional
+            TICA basis mean buffer of shape ``(K,)``. Defaults to ``torch.zeros(1)``.
+        tica_components : torch.Tensor, optional
+            TICA projection matrix of shape ``(K, latent_dim)``. Defaults to
+            ``torch.ones((1, 1))``.
         latent_dim : int, default=1
             Number of collective variables output by this wrapper.
         """
@@ -795,10 +906,15 @@ class MetatomicModelDeepTICA(torch.nn.Module):
         self.project_tica = bool(project_tica)
 
         self.register_buffer("normIn", torch.tensor(normIn, dtype=torch.bool))
-        self.register_buffer("Mean", dmean)
-        self.register_buffer("Range", drange)
-        self.register_buffer("tica_mean", tica_mean)
-        self.register_buffer("tica_components", tica_components)
+        self.register_buffer("Mean", dmean if dmean is not None else torch.zeros(1))
+        self.register_buffer("Range", drange if drange is not None else torch.ones(1))
+        self.register_buffer(
+            "tica_mean", tica_mean if tica_mean is not None else torch.zeros(1)
+        )
+        self.register_buffer(
+            "tica_components",
+            tica_components if tica_components is not None else torch.ones((1, 1)),
+        )
 
     @torch.jit.unused
     def get_metatomic_outputs(self) -> Dict[str, Any]:
@@ -826,13 +942,15 @@ class MetatomicModelDeepTICA(torch.nn.Module):
         Parameters
         ----------
         x : torch.Tensor
-            Raw input feature tensor of shape ``(B, D)``.
+            Raw input feature tensor of shape ``(B, D)`` or ``(B, ...)``.
 
         Returns
         -------
         torch.Tensor
             Collective variable tensor of shape ``(B, latent_dim)``.
         """
+        if x.dim() > 2:
+            x = x.reshape(x.size(0), -1)
         if self.normIn:
             mean_expanded = self.Mean.view(1, -1).expand_as(x)
             range_expanded = self.Range.view(1, -1).expand_as(x)
@@ -851,6 +969,8 @@ class MetatomicModelVDeepTICA(MetatomicModelDeepTICA):
     """
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        if x.dim() > 2:
+            x = x.reshape(x.size(0), -1)
         if self.normIn:
             mean_expanded = self.Mean.view(1, -1).expand_as(x)
             range_expanded = self.Range.view(1, -1).expand_as(x)

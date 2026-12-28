@@ -53,7 +53,7 @@ class DisentanglementMIGMetric(BaseDisentanglementMetric):
         conf_level = float(getattr(self, "confidence_interval", 0.95))
         subsample_ratio = float(getattr(self, "subsample_ratio", 0.8))
 
-        rng = np.random.default_rng(getattr(self, "random_seed", None))
+        rng = self._get_rng()
         subsample_size = min(num_samples, max(2, int(num_samples * subsample_ratio)))
 
         all_mig_scores = []
@@ -124,6 +124,7 @@ class DisentanglementMIGMetric(BaseDisentanglementMetric):
         self.log_result_msg("=" * 60)
 
         # Save data files in data/
+        self._ensure_data_dir()
         np.save(os.path.join(self.data_dir, "mig_scores.npy"), np.array(all_mig_scores))
         np.save(os.path.join(self.data_dir, "mi_matrix.npy"), mean_mi_matrix)
 
@@ -152,7 +153,7 @@ class DisentanglementMIGMetric(BaseDisentanglementMetric):
                 col_names=factor_names,
                 xlabel="Generative Factor",
                 ylabel="Latent Dimension",
-                title=f"Mutual Information Matrix I(z_i; v_k)\n(Overall MIG: {mig_stats['mean']:.3f} ± {mig_stats['ci']:.3f} 95% CI)",
+                title=f"Mutual Information Matrix I(z_i; v_k)\n(Overall MIG: {mig_stats['mean']:.3f} ± {mig_stats['ci']:.3f} {conf_pct}% CI)",
                 image_name="mutual_information_matrix",
                 cbar_label="Mutual Information (nats)",
                 cmap="Blues",

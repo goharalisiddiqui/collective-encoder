@@ -8,8 +8,8 @@ All models inherit from `CEModelBase` (`base.py`). Deep learning models trained 
 
 ### `CEModelBase` & `CENetBase`
 
-- **`CEModelBase`**: Manages input normalization buffers (`Mean`, `Range`, `normIn`, `normSet`), encoding/decoding interfaces (`encoder`, `decoder`, `forward`), test plotter lifecycle, and checkpoint serialization.
-- **`CENetBase`**: Adds PyTorch Lightning lifecycle methods (`training_step`, `validation_step`, `test_step`, `configure_optimizers`), loss/metric aggregation, and learning rate scheduling.
+- **`CEModelBase`**: Manages input normalization buffers (`Mean`, `Range`, `normIn`, `normSet`), dynamic parameter dtype inference (`_get_model_dtype()`), encoding/decoding interfaces (`encoder`, `decoder`, `forward`), test plotter lifecycle, and checkpoint serialization.
+- **`CENetBase`**: Adds PyTorch Lightning lifecycle methods (`training_step`, `validation_step`, `test_step`, `configure_optimizers`), `nn.ModuleDict`-backed `self.losses` (ensuring parameterized/stateful losses participate in `.to()`, `.state_dict()`, and precision casting), loss/metric aggregation, and learning rate scheduling.
 
 ## Registration & Resolution
 
@@ -44,8 +44,9 @@ Models are registered under the `"models"` kind in [`__init__.py`](__init__.py) 
   - `latent_dim` (`None`, defaults to `encoder_network[-1]`; allows a wider nonlinear feature basis `K >= latent_dim` projected to the top `latent_dim` slow modes)
   - `activation` (`"tanh"` default for smooth CVs/forces), `activation_args` (`None`), `batch_norm` (`False`)
   - `tica_mode` (`"tica"` default, or `"vamp2"`), `tica_reversible` (`None` -> `True` for `"tica"`, `False` for `"vamp2"`), `tica_epsilon` (`1e-6`), `tica_center` (`True`), `tica_score_power` (`2.0`)
-  - `project_tica` (`True` in `DeepTICA`, `False` in `VDeepTICA`): controls whether outputs apply the exact full-train-split linear TICA head `(h - tica_mean) @ tica_components` refreshed before each validation epoch and saved in `best.ckpt`.
-  - `VDeepTICA` additionally accepts `beta` (`1e-3`), `kld_type` (`"gaussian"`), and `kld_args` (`None`).
+  - `project_tica` (`True` in `DeepTICA`, `False` in `VDeepTICA`): controls whether outputs apply the exact full-train-split linear TICA head `(h - tica_mean) @ tica_components` refreshed before each validation epoch and at `on_train_end()` (including when `limit_val_batches=0` or `check_val_every_n_epoch > 1`), without dropping tail samples, and saved in `best.ckpt`. When `project_tica: True` on `VDeepTICA`, exported latents are rotated by the TICA head while `meta["mu_latent"]` / `meta["logvar_latent"]` remain in the unrotated encoder basis for diagonal KLD regularization.
+  - `VDeepTICA` additionally accepts `beta` (`1e-3`), `kld_type` (`"gaussian"` or `"gaussian_mixture"`), and `kld_args` (`None`), and uses deterministic posterior means (`mu`) during validation and testing.
+  - Both `DeepTICA`/`VDeepTICA` and the analytical models (`PCA`, `ICA`, `TICA`) automatically flatten multi-dimensional inputs such as `"POSITIONS"` `(B, N_atoms, 3)` to `(B, 3 * N_atoms)`.
 - **`tica_mode: "tica"` vs. `tica_mode: "vamp2"`**:
   - **`"tica"` (default, reversible)** assumes equilibrium time-reversible dynamics (detailed balance), symmetrizing $C_0$ and $C_\tau$ so the whitened matrix $M = L_0^{-1} C_\tau L_0^{-\top}$ has real eigenvalues $\lambda_k$ directly tied to autocorrelation and implied timescales $t_k = -\tau / \ln|\lambda_k|$. Recommended for equilibrium MD simulations.
   - **`"vamp2"` (non-reversible)** estimates separate covariances $C_{00}$, $C_{\tau\tau}$, and cross-covariance $C_{0\tau}$ without symmetrization, maximizing the squared singular values $\sum_k \sigma_k^2$ of $M = L_0^{-1} C_{0\tau} L_\tau^{-\top}$ (Wu & Noe, 2020). Use for non-equilibrium, driven, or short transient trajectories where detailed balance does not hold.

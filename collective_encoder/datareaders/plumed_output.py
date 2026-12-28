@@ -145,7 +145,8 @@ class PlumedOutputReader(BaseDataReader):
             drop_cols_set.update(self.label_list)
         drop_cols = list(drop_cols_set)
 
-        for seq_indices in indices:
+        self.last_split_frame_positions: List[np.ndarray] = []
+        for seq_idx, seq_indices in enumerate(indices):
             processed_seq = list(seq_indices)
             for processor in self.processors:
                 processed_seq = processor.prepare_seq(processed_seq)
@@ -174,8 +175,20 @@ class PlumedOutputReader(BaseDataReader):
                         arr = arr.reshape(len(processed_seq), -1)
                     label_data[k] = torch.as_tensor(arr, dtype=target_dtype)
 
+            split_positions = np.arange(len(traj_data), dtype=int)
             for processor in self.processors:
+                if (
+                    hasattr(processor, "should_apply_to_split")
+                    and not processor.should_apply_to_split(seq_idx)
+                ):
+                    continue
                 traj_data, label_data = processor.postprocess_seq(traj_data, label_data)
+                mask = getattr(processor, "last_mask", None)
+                if mask is not None and len(mask) == len(split_positions):
+                    split_positions = split_positions[np.asarray(mask, dtype=bool)]
+                elif len(traj_data) != len(split_positions):
+                    split_positions = np.arange(len(traj_data), dtype=int)
+            self.last_split_frame_positions.append(split_positions)
 
             trajs.append(traj_data)
             labels.append(label_data)

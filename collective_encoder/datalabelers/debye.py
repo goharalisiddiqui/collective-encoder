@@ -153,11 +153,7 @@ class DebyeStructureFactorLabeler(MDALabeler):
             return {key: np.ones(len(self.q_arr), dtype=float)}
 
         positions = self.atoms.positions
-        box = (
-            self.atoms.universe.dimensions
-            if (self.use_pbc and hasattr(self.atoms.universe, "dimensions"))
-            else None
-        )
+        box = self._get_valid_pbc_box(self.atoms.universe, use_pbc=self.use_pbc)
 
         dists = mda.lib.distances.self_distance_array(positions, box=box)
 

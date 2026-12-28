@@ -84,7 +84,10 @@ class PositionsDataset(Dataset, BaseDataset):
         tuple
             Tuple of (positions_array, labels_array).
         """
-        return np.array([d.numpy() for d in self.positions]), np.array([lbl.numpy() for lbl in self.labels])
+        return (
+            np.array([self._tensor_to_numpy(d) for d in self.positions]),
+            np.array([self._tensor_to_numpy(lbl) for lbl in self.labels]),
+        )
 
     def get_norm_data(self) -> np.ndarray:
         """
@@ -95,7 +98,7 @@ class PositionsDataset(Dataset, BaseDataset):
         numpy.ndarray
             Data to be normalized.
         """
-        return np.array([d.numpy() for d in self.positions])
+        return np.array([self._tensor_to_numpy(d) for d in self.positions])
 
     def get_datapoint_shape(self) -> tuple:
         """

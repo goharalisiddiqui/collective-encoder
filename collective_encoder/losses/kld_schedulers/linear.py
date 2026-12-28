@@ -60,3 +60,10 @@ class KLDLinearScheduler(KLDSchedulerBase):
         else:
             progress = (epoch - self.start_epoch) / (self.end_epoch - self.start_epoch)
             return self.start_value + progress * (self.end_value - self.start_value)
+
+    def state_dict(self) -> dict:
+        return {"epoch": int(self.epoch)}
+
+    def load_state_dict(self, state: dict) -> None:
+        if "epoch" in state:
+            self.epoch = int(state["epoch"])

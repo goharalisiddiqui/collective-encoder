@@ -340,8 +340,8 @@ class BaseGraphDataset(BaseDataset, Dataset, ABC):
 
         def _graph_norm_row(idx: int) -> np.ndarray:
             data = self.get(idx)
-            node_feats = data.x.detach().cpu().numpy()
-            edge_feats = data.edge_attr.detach().cpu().numpy()
+            node_feats = self._tensor_to_numpy(data.x)
+            edge_feats = self._tensor_to_numpy(data.edge_attr)
             return np.hstack([node_feats.mean(axis=0), edge_feats.mean(axis=0)])
 
         if self.precompute_graphs and self.parallel and n_total >= 8:

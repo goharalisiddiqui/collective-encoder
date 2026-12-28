@@ -24,6 +24,7 @@ class CEMetricKLD(CEMetricBase):
         Additional keyword arguments.
     """
     _IDENTIFIER = "CEMetricKLD"
+    _REQUIRES_OUTPUT = False
     _OPTIONAL_ARGS = {
         'prior': 'uniform_gaussian',
         'reduction': 'mean',

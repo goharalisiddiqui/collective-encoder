@@ -68,7 +68,9 @@ class CELossKLDGaussianMixture(CELossKLDUniformGaussian):
         n_components = int(self.n_components)
         mu = meta[self.mu_name]
         logvar = meta[self.logvar_name]
-        z = latent
+        z = meta.get("z_sample", latent)
+        if z is None:
+            z = mu
         device, dtype = z.device, z.dtype
         log_2pi = torch.log(torch.tensor(2.0 * torch.pi, device=device, dtype=dtype))
 

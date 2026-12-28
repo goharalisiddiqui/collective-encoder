@@ -117,13 +117,14 @@ class PCAModule(nn.Module):
                 f"Number of samples ({N}) must be at least latent_dim ({self.latent_dim})"
             )
 
-        X_float = X.to(dtype=self.dtype, device=self.components.device)
+        buf_dtype = self.components.dtype
+        X_float = X.to(dtype=buf_dtype, device=self.components.device)
 
         if self.center:
             mean_vec = torch.mean(X_float, dim=0)
             X_c = X_float - mean_vec
         else:
-            mean_vec = torch.zeros(self.input_dim, device=X_float.device, dtype=self.dtype)
+            mean_vec = torch.zeros(self.input_dim, device=X_float.device, dtype=buf_dtype)
             X_c = X_float
 
         # SVD: X_c = U @ diag(S) @ Vh
@@ -174,7 +175,7 @@ class PCAModule(nn.Module):
             raise RuntimeError(
                 "PCAModule is not fitted yet. Fit the module on training data before calling forward."
             )
-        x_float = x.to(dtype=self.dtype, device=self.components.device)
+        x_float = x.to(dtype=self.components.dtype, device=self.components.device)
         if self.center:
             x_float = x_float - self.mean
         return torch.matmul(x_float, self.components)
@@ -202,7 +203,7 @@ class PCAModule(nn.Module):
             raise RuntimeError(
                 "PCAModule is not fitted yet. Fit the module before calling inverse."
             )
-        z_float = z.to(dtype=self.dtype, device=self.components.device)
+        z_float = z.to(dtype=self.components.dtype, device=self.components.device)
         x_rec = torch.matmul(z_float, self.components.t())
         if self.center:
             x_rec = x_rec + self.mean

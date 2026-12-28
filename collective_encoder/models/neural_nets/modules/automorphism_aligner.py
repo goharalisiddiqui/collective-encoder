@@ -192,8 +192,8 @@ class AutomorphismAligner(nn.Module):
         torch.Tensor
             Mean coordinate loss of shape ``(B_s, K)``.
         """
-        if torch.isnan(y_perm).any() or torch.isnan(out_exp).any():
-            valid = ~torch.isnan(y_perm) & ~torch.isnan(out_exp)
+        if torch.isnan(y_perm).any():
+            valid = ~torch.isnan(y_perm)
             safe_out = torch.where(valid, out_exp, torch.zeros_like(out_exp))
             safe_y = torch.where(valid, y_perm, torch.zeros_like(y_perm))
             elem = elem_loss_fn(safe_out, safe_y) * valid.to(out_exp.dtype)

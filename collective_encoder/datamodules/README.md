@@ -32,5 +32,5 @@ DataModules are registered under the `"datamodules"` kind in [`__init__.py`](__i
 | Registry Key | Class | Description |
 | :--- | :--- | :--- |
 | `COORDINATES` (or `XTC`) | `CoordinatesDataModule` | Reads molecular trajectories (via `COMPRESSED_TRAJECTORY` or `MD17` readers) with optional `stride` subsampling and sequential/random splits, converts frames to `ase.Atoms`, and builds structural/graph datasets (`POSITIONS`, `DISTANCES`, `BONDGRAPH`, `SOAP`, etc.). |
-| `HETEROGENEOUS_COORDINATES` (or `HETROGENOUS_COORDINATES`, `HETERO_COORDINATES`, `HETRO_COORDINATES`, `MULTI_SPECIES`) | `HeterogeneousCoordinatesDataModule` | Multi-species molecular trajectory datamodule supporting balanced/proportional mixing across multiple datareaders with `species_id` tracking. |
+| `HETEROGENEOUS_COORDINATES` (or `HETROGENOUS_COORDINATES`, `HETRO_COORDINATES`) | `HeterogeneousCoordinatesDataModule` | Multi-species molecular trajectory datamodule supporting balanced/proportional mixing across multiple datareaders with `species_id` tracking, `stride` subsampling, and `NaN`-padded multi-species label alignment. |
 | `COLVAR` | `ColvarsDataModule` | Reads collective variable tabular data (via `PLUMED_OUTPUT`) and wraps it in a `COLVAR` dataset. |

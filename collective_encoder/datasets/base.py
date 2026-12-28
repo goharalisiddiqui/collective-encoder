@@ -67,6 +67,31 @@ class BaseDataset(CEModule, ABC):
         super().__init__(args, **kwargs)
         self.dtype = torch.get_default_dtype()
 
+    @staticmethod
+    def _tensor_to_numpy(tensor: Any) -> np.ndarray:
+        """
+        Convert a tensor or array-like object to a NumPy array safely.
+
+        Upcasts ``torch.bfloat16`` tensors to ``torch.float32`` before invoking
+        ``.numpy()`` because NumPy does not natively support ``bfloat16``.
+
+        Parameters
+        ----------
+        tensor : torch.Tensor or array_like
+            Input tensor or array-like object.
+
+        Returns
+        -------
+        numpy.ndarray
+            Converted NumPy array.
+        """
+        if isinstance(tensor, torch.Tensor):
+            t = tensor.detach().cpu()
+            if t.dtype == torch.bfloat16:
+                t = t.to(dtype=torch.float32)
+            return t.numpy()
+        return np.asarray(tensor)
+
     def _normalize_labels_to_list(
         self,
         labels: Any,

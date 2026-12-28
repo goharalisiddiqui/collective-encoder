@@ -64,12 +64,30 @@ class CEAnalyticalModelBase(CEModelBase, ABC):
         raw_shape: Any = getattr(self, "datapoint_shape")
         shape: Tuple[int, ...] = tuple(raw_shape)
         self.datapoint_shape = shape
-        self.input_dim: int = int(shape[0])
+        self.input_dim: int = int(np.prod(shape))
         self.latent_dim: int = int(getattr(self, "latent_dim"))
         self.encoder_net: Any = None
 
     def get_norm_len(self) -> int:
-        return int(self.datapoint_shape[0])
+        return int(np.prod(self.datapoint_shape))
+
+    @staticmethod
+    def _flatten_input(x: torch.Tensor) -> torch.Tensor:
+        """Flatten multi-dimensional inputs such as ``(B, N_atoms, 3)`` to ``(B, -1)``.
+
+        Parameters
+        ----------
+        x : torch.Tensor
+            Input tensor with batch dimension first.
+
+        Returns
+        -------
+        torch.Tensor
+            2D feature tensor of shape ``(B, input_dim)``.
+        """
+        if x.ndim > 2:
+            return x.reshape(x.shape[0], -1)
+        return x
 
     def _normalize(self, x: torch.Tensor) -> torch.Tensor:
         if self.Mean.numel() != int(np.prod(x.shape[1:])):
@@ -78,8 +96,16 @@ class CEAnalyticalModelBase(CEModelBase, ABC):
                 f"Got Mean shape: {self.Mean.shape}, Range shape: {self.Range.shape}, "
                 f"input shape: {x.shape}"
             )
-        mean_expanded = self.Mean.view(1, *(x.shape[1:])).expand(x.shape)
-        range_expanded = self.Range.view(1, *(x.shape[1:])).expand(x.shape)
+        mean_expanded = (
+            self.Mean.to(device=x.device, dtype=x.dtype)
+            .reshape(1, *(x.shape[1:]))
+            .expand(x.shape)
+        )
+        range_expanded = (
+            self.Range.to(device=x.device, dtype=x.dtype)
+            .reshape(1, *(x.shape[1:]))
+            .expand(x.shape)
+        )
         return (x - mean_expanded) / range_expanded
 
     def _denormalize(self, x: torch.Tensor) -> torch.Tensor:
@@ -89,8 +115,16 @@ class CEAnalyticalModelBase(CEModelBase, ABC):
                 f"Got Mean shape: {self.Mean.shape}, Range shape: {self.Range.shape}, "
                 f"input shape: {x.shape}"
             )
-        mean_expanded = self.Mean.view(1, *(x.shape[1:])).expand(x.shape)
-        range_expanded = self.Range.view(1, *(x.shape[1:])).expand(x.shape)
+        mean_expanded = (
+            self.Mean.to(device=x.device, dtype=x.dtype)
+            .reshape(1, *(x.shape[1:]))
+            .expand(x.shape)
+        )
+        range_expanded = (
+            self.Range.to(device=x.device, dtype=x.dtype)
+            .reshape(1, *(x.shape[1:]))
+            .expand(x.shape)
+        )
         return x * range_expanded + mean_expanded
 
     def _prepare_fit_tensor(
@@ -149,10 +183,13 @@ class CEAnalyticalModelBase(CEModelBase, ABC):
                 )
             X = torch.cat(batches, dim=0)
 
+        model_dtype = self._get_model_dtype()
         if not isinstance(X, torch.Tensor):
-            X = torch.tensor(X, dtype=self.dtype)
+            X = torch.tensor(X, dtype=model_dtype)
         else:
-            X = X.to(dtype=self.dtype)
+            X = X.to(dtype=model_dtype)
+
+        X = self._flatten_input(X)
 
         if self.normIn:
             if not self.normSet:
@@ -193,11 +230,13 @@ class CEAnalyticalModelBase(CEModelBase, ABC):
         raise NotImplementedError("Subclasses must implement fit method")
 
     def encoder(self, x: torch.Tensor) -> Tuple[torch.Tensor, dict]:
-        z = self.encoder_net(x)
+        z = self.encoder_net(self._flatten_input(x))
         return z, {}
 
     def decoder(self, z: torch.Tensor) -> Tuple[Optional[torch.Tensor], dict]:
         x_rec = self.encoder_net.inverse(z)
+        if len(self.datapoint_shape) > 1:
+            x_rec = x_rec.reshape(*z.shape[:-1], *self.datapoint_shape)
         return x_rec, {}
 
     def forward(

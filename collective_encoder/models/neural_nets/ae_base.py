@@ -1,5 +1,5 @@
 from abc import ABC, abstractmethod
-from typing import Any, Dict, Tuple, Union
+from typing import Any, Dict, Optional, Tuple, Union
 
 import numpy as np
 import torch
@@ -127,13 +127,13 @@ class AEBase(CENetBase, ABC):
         return output, latent, meta
 
     def _normalize(self, x: torch.Tensor) -> torch.Tensor:
-        mean_expanded = self.Mean.view(1, *(x.shape[1:])).expand(x.shape)
-        range_expanded = self.Range.view(1, *(x.shape[1:])).expand(x.shape)
+        mean_expanded = self.Mean.to(device=x.device, dtype=x.dtype).view(1, *(x.shape[1:])).expand(x.shape)
+        range_expanded = self.Range.to(device=x.device, dtype=x.dtype).view(1, *(x.shape[1:])).expand(x.shape)
         return (x - mean_expanded) / range_expanded
 
     def _denormalize(self, x: torch.Tensor) -> torch.Tensor:
-        mean_expanded = self.Mean.view(1, *(x.shape[1:])).expand(x.shape)
-        range_expanded = self.Range.view(1, *(x.shape[1:])).expand(x.shape)
+        mean_expanded = self.Mean.to(device=x.device, dtype=x.dtype).view(1, *(x.shape[1:])).expand(x.shape)
+        range_expanded = self.Range.to(device=x.device, dtype=x.dtype).view(1, *(x.shape[1:])).expand(x.shape)
         return x * range_expanded + mean_expanded
 
     # ------------------------------------------------------------------
@@ -165,10 +165,11 @@ class AEBase(CENetBase, ABC):
 
     def reparametrize_multivariate(self, mu: torch.Tensor, logvar: torch.Tensor) -> torch.Tensor:
         """
-        Sample a latent vector using a standard multivariate normal distribution.
+        Sample a latent vector from an isotropic diagonal multivariate normal distribution.
 
-        Draws noise from ``MultivariateNormal(0, I)`` via ``rsample`` and scales
-        and shifts it by ``exp(0.5 * logvar)`` and ``mu``.
+        Computes ``mu + exp(0.5 * logvar) * eps`` with ``eps ~ N(0, I)`` in
+        :math:`O(D)` time without Cholesky factorization, supporting all
+        floating-point precisions including ``bfloat16``.
 
         Parameters
         ----------
@@ -183,12 +184,7 @@ class AEBase(CENetBase, ABC):
             Reparametrized latent sample tensor with the same shape as ``mu``.
         """
         std = torch.exp(0.5 * logvar)
-        dist = torch.distributions.MultivariateNormal(
-            torch.zeros(mu.shape[1], dtype=mu.dtype, device=mu.device),
-            torch.eye(mu.shape[1], dtype=mu.dtype, device=mu.device)
-            )
-        samples = dist.rsample(mu.shape[:-1]).to(mu.device)
-        return mu + samples * std
+        return mu + std * torch.randn_like(std)
 
     # ------------------------------------------------------------------
     # Subclass hooks
@@ -230,9 +226,13 @@ class AEBase(CENetBase, ABC):
         """
         return "latent"
 
-    def export_latent(self, latent: torch.Tensor, labels: torch.Tensor = None) -> None:
+    def save_latent(self, latent: torch.Tensor, labels: torch.Tensor = None) -> None:
         """
         Export latent representations and optional labels to disk.
+
+        Replaces the shadowed ``export_latent`` method name so it does not
+        collide with the boolean ``self.export_latent`` configuration flag
+        inherited from :class:`CEModelBase`.
 
         Parameters
         ----------
@@ -246,7 +246,7 @@ class AEBase(CENetBase, ABC):
         NotImplementedError
             Always raised by the base class unless overridden by a subclass.
         """
-        raise NotImplementedError("export_latent() not implemented for this model")
+        raise NotImplementedError("save_latent() not implemented for this model")
 
     def get_metatomic_model(self):
         """
@@ -276,8 +276,8 @@ class MetatomicModelAE(torch.nn.Module):
     def __init__(self,
                 encoder: torch.nn.Module,
                 normIn: bool = False,
-                dmean: torch.Tensor = torch.zeros(1),
-                drange: torch.Tensor = torch.ones(1),
+                dmean: Optional[torch.Tensor] = None,
+                drange: Optional[torch.Tensor] = None,
                 ):
         """
         Initialize the Metatomic autoencoder inference wrapper.
@@ -291,18 +291,18 @@ class MetatomicModelAE(torch.nn.Module):
             Whether to normalize inputs before invoking ``encoder``, by default
             ``False``.
         dmean : torch.Tensor, optional
-            Feature mean tensor registered as the ``Mean`` buffer, by default
-            ``torch.zeros(1)``.
+            Feature mean tensor registered as the ``Mean`` buffer. Defaults to
+            ``torch.zeros(1)`` when ``None``.
         drange : torch.Tensor, optional
-            Feature scale tensor registered as the ``Range`` buffer, by default
-            ``torch.ones(1)``.
+            Feature scale tensor registered as the ``Range`` buffer. Defaults to
+            ``torch.ones(1)`` when ``None``.
         """
         super().__init__()
         self.encoder = encoder
 
         self.register_buffer('normIn', torch.tensor(normIn, dtype=torch.bool))
-        self.register_buffer('Mean', dmean)
-        self.register_buffer('Range', drange)
+        self.register_buffer('Mean', dmean if dmean is not None else torch.zeros(1))
+        self.register_buffer('Range', drange if drange is not None else torch.ones(1))
 
     def normalize(self, x: torch.Tensor):
         """

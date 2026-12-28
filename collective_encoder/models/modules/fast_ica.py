@@ -174,7 +174,8 @@ class FastICAModule(nn.Module):
                 f"Number of samples ({N}) must be at least latent_dim ({self.latent_dim})"
             )
 
-        X_float = X.to(dtype=self.dtype, device=self.unmixing_matrix.device)
+        buf_dtype = self.unmixing_matrix.dtype
+        X_float = X.to(dtype=buf_dtype, device=self.unmixing_matrix.device)
 
         # 1. Centering
         mean_vec = torch.mean(X_float, dim=0)
@@ -186,13 +187,13 @@ class FastICAModule(nn.Module):
             _, S, Vh = torch.linalg.svd(X_c, full_matrices=False)
             V = Vh.mH
             # Standard deviation scaling per component
-            scale = S[: self.latent_dim] / torch.sqrt(torch.tensor(max(1, N - 1), dtype=self.dtype, device=X_float.device))
+            scale = S[: self.latent_dim] / torch.sqrt(torch.tensor(max(1, N - 1), dtype=buf_dtype, device=X_float.device))
             scale = torch.clamp(scale, min=1e-12)
             # Whitening matrix K: (input_dim, latent_dim)
             K = V[:, : self.latent_dim] / scale.unsqueeze(0)
             X_white = torch.matmul(X_c, K)
         else:
-            K = torch.eye(self.input_dim, self.latent_dim, device=X_float.device, dtype=self.dtype)
+            K = torch.eye(self.input_dim, self.latent_dim, device=X_float.device, dtype=buf_dtype)
             X_white = X_c[:, : self.latent_dim]
 
         # 3. Parallel FastICA Fixed-Point Iteration on whitened space
@@ -202,7 +203,7 @@ class FastICAModule(nn.Module):
             gen.manual_seed(int(self.random_state))
 
         # Initial random orthogonal unmixing matrix W in whitened space (k, k)
-        W_init = torch.randn(k, k, generator=gen, device=X_float.device, dtype=self.dtype)
+        W_init = torch.randn(k, k, generator=gen, device=X_float.device, dtype=buf_dtype)
         q, _ = torch.linalg.qr(W_init)
         W = q
 
@@ -281,7 +282,7 @@ class FastICAModule(nn.Module):
             raise RuntimeError(
                 "FastICAModule is not fitted yet. Fit the module on training data before calling forward."
             )
-        x_float = x.to(dtype=self.dtype, device=self.unmixing_matrix.device)
+        x_float = x.to(dtype=self.unmixing_matrix.dtype, device=self.unmixing_matrix.device)
         x_c = x_float - self.mean
         return torch.matmul(x_c, self.unmixing_matrix)
 
@@ -308,6 +309,6 @@ class FastICAModule(nn.Module):
             raise RuntimeError(
                 "FastICAModule is not fitted yet. Fit the module before calling inverse."
             )
-        z_float = z.to(dtype=self.dtype, device=self.mixing_matrix.device)
+        z_float = z.to(dtype=self.mixing_matrix.dtype, device=self.mixing_matrix.device)
         x_rec = torch.matmul(z_float, self.mixing_matrix)
         return x_rec + self.mean

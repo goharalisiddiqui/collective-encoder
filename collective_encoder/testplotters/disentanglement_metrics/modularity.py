@@ -59,9 +59,10 @@ class DisentanglementModularityMetric(BaseDisentanglementMetric):
         num_models = max(1, int(getattr(self, "num_models", 10)))
         conf_level = float(getattr(self, "confidence_interval", 0.95))
         subsample_ratio = float(getattr(self, "subsample_ratio", 0.8))
+        test_split_ratio = float(getattr(self, "test_split", 0.3))
         eval_explicitness = bool(getattr(self, "compute_explicitness", True))
 
-        rng = np.random.default_rng(getattr(self, "random_seed", None))
+        rng = self._get_rng()
         subsample_size = min(num_samples, max(2, int(num_samples * subsample_ratio)))
 
         all_modularity_scores = []
@@ -108,8 +109,8 @@ class DisentanglementModularityMetric(BaseDisentanglementMetric):
                 z_tr, z_te, y_tr, y_te = train_test_split(
                     z_sub,
                     factor_matrix[sub_idx],
-                    test_size=0.3,
-                    random_state=rng.integers(0, 2**31 - 1),
+                    test_size=test_split_ratio,
+                    random_state=int(rng.integers(0, 2**31 - 1)),
                 )
                 r2_scores = []
                 for k in range(num_factors):
@@ -153,6 +154,7 @@ class DisentanglementModularityMetric(BaseDisentanglementMetric):
         self.log_result_msg("=" * 60)
 
         # Save data files in data/
+        self._ensure_data_dir()
         np.save(os.path.join(self.data_dir, "modularity_scores.npy"), np.array(all_modularity_scores))
         if eval_explicitness:
             np.save(os.path.join(self.data_dir, "explicitness_scores.npy"), np.array(all_explicitness_scores))
@@ -188,7 +190,7 @@ class DisentanglementModularityMetric(BaseDisentanglementMetric):
                 col_names=factor_names,
                 xlabel="Generative Factor",
                 ylabel="Latent Dimension",
-                title=f"Mutual Information Matrix I(z_i; v_k)\n(Overall Modularity: {mod_stats['mean']:.3f} ± {mod_stats['ci']:.3f} 95% CI)",
+                title=f"Mutual Information Matrix I(z_i; v_k)\n(Overall Modularity: {mod_stats['mean']:.3f} ± {mod_stats['ci']:.3f} {conf_pct}% CI)",
                 image_name="modularity_matrix",
                 cbar_label="Mutual Information (nats)",
                 cmap="PuBu",

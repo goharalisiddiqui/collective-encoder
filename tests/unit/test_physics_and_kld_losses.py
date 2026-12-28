@@ -361,7 +361,9 @@ def test_seed_and_config_resolver_ib_aliases():
 def test_plotters_use_mu_latent_for_arbitrary_dims(tmp_path):
     """DisentanglementPlotter and LatentCorrelationsPlotter evaluate mu_latent dynamically when use_mu_latent=True."""
     from collective_encoder.testplotters.disentanglement import DisentanglementPlotter
-    from collective_encoder.testplotters.latent_correlations import LatentCorrelationsPlotter
+    from collective_encoder.testplotters.latent_correlations import (
+        LatentCorrelationsPlotter,
+    )
 
     rng = np.random.default_rng(7)
     n = 300

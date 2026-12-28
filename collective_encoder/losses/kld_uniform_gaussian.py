@@ -63,6 +63,46 @@ class CELossKLDUniformGaussian(CELossBase):
                                         self.kld_max_scheduler_args,
                                         **kwargs)
 
+    def _save_to_state_dict(self, destination, prefix, keep_vars):
+        super()._save_to_state_dict(destination, prefix, keep_vars)
+        if hasattr(self.kld_scheduler, "state_dict"):
+            for key, val in self.kld_scheduler.state_dict().items():
+                destination[f"{prefix}kld_scheduler.{key}"] = torch.tensor(
+                    val, dtype=torch.float64
+                )
+
+    def _load_from_state_dict(
+        self,
+        state_dict,
+        prefix,
+        local_metadata,
+        strict,
+        missing_keys,
+        unexpected_keys,
+        error_msgs,
+    ):
+        sched_prefix = f"{prefix}kld_scheduler."
+        sched_state: Dict[str, Any] = {}
+        for key in list(state_dict.keys()):
+            if key.startswith(sched_prefix):
+                tensor_val = state_dict.pop(key)
+                sched_state[key[len(sched_prefix) :]] = (
+                    tensor_val.item()
+                    if isinstance(tensor_val, torch.Tensor)
+                    else tensor_val
+                )
+        if sched_state and hasattr(self.kld_scheduler, "load_state_dict"):
+            self.kld_scheduler.load_state_dict(sched_state)
+        super()._load_from_state_dict(
+            state_dict,
+            prefix,
+            local_metadata,
+            strict,
+            missing_keys,
+            unexpected_keys,
+            error_msgs,
+        )
+
     def on_validation_epoch_end(self, plmodule):
         """
         Hook called at the end of a validation epoch to update the KLD capacity scheduler.
@@ -157,23 +197,35 @@ class CELossKLDUniformGaussian(CELossBase):
         tuple
             (regularized_kld_loss, metric_dict).
         """
-        kld_dims = self.kld_per_dim(inp, latent, output, labels, meta)
-        per_dim_mean = torch.mean(kld_dims, dim=0)
-        raw_kld = torch.sum(per_dim_mean)
+        uses_custom_kld = (
+            type(self).kld is not CELossKLDUniformGaussian.kld
+            and type(self).kld_per_dim is CELossKLDUniformGaussian.kld_per_dim
+        )
+        if uses_custom_kld:
+            kld_vals = self.kld(inp, latent, output, labels, meta)
+            raw_kld = torch.mean(kld_vals)
+            per_dim_mean = None
+        else:
+            kld_dims = self.kld_per_dim(inp, latent, output, labels, meta)
+            per_dim_mean = torch.mean(kld_dims, dim=0)
+            raw_kld = torch.sum(per_dim_mean)
         kld_max = float(self.kld_scheduler.get_kld_max())
 
         out_meta: Dict[str, torch.Tensor] = {
             "kld": raw_kld.detach(),
             "kld_max": torch.tensor(kld_max, device=raw_kld.device, dtype=raw_kld.dtype),
         }
-        if self.log_per_dim_kld:
+        if self.log_per_dim_kld and per_dim_mean is not None:
             for dim_idx in range(per_dim_mean.shape[0]):
                 out_meta[f"kld_ld{dim_idx + 1}"] = per_dim_mean[dim_idx].detach()
 
         if self.capacity_mode in ("burgess", "abs", "controlled"):
             loss_reg = torch.abs(raw_kld - kld_max)
         elif self.capacity_mode == "free_bits":
-            loss_reg = torch.sum(torch.clamp(per_dim_mean - kld_max, min=0.0))
+            if per_dim_mean is not None:
+                loss_reg = torch.sum(torch.clamp(per_dim_mean - kld_max, min=0.0))
+            else:
+                loss_reg = torch.clamp(raw_kld - kld_max, min=0.0)
         else:
             # Default 'hinge' mode (backward compatible)
             loss_reg = raw_kld

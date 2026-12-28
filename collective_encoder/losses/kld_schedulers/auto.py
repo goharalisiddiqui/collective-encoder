@@ -1,4 +1,7 @@
+import math
+
 import pytorch_lightning as pl
+import torch
 
 from .base import KLDSchedulerBase
 
@@ -71,10 +74,24 @@ class KLDAutoScheduler(KLDSchedulerBase):
 
         metric_value = plmodule.trainer.callback_metrics.get(monitor_metric)
         if metric_value is None:
-            self.raise_error(f"Monitor metric '{monitor_metric}' not found in callback metrics. "
-                            f" Found metrics: {list(plmodule.trainer.callback_metrics.keys())}. ")
-        if metric_value < self.prev_metric:
-            self.prev_metric = metric_value
+            self.raise_error(
+                f"Monitor metric '{monitor_metric}' not found in callback metrics. "
+                f" Found metrics: {list(plmodule.trainer.callback_metrics.keys())}. "
+            )
+        if isinstance(metric_value, torch.Tensor):
+            metric_scalar = float(metric_value.detach().item())
+        else:
+            metric_scalar = float(metric_value)
+
+        if not math.isfinite(metric_scalar):
+            self.log_warn(
+                f"Validation metric '{monitor_metric}' is non-finite "
+                f"({metric_scalar}); skipping KLDAutoScheduler update."
+            )
+            return
+
+        if metric_scalar < self.prev_metric:
+            self.prev_metric = metric_scalar
         else:
             if self.value == 0.0:
                 new_val = self.kld_max * self.increase_factor
@@ -82,7 +99,21 @@ class KLDAutoScheduler(KLDSchedulerBase):
                 new_val = self.value * (1.0 + self.increase_factor)
             self.value = min(self.kld_max, new_val)
             if self.value != self.kld_max:
-                self.log_info(f"Validation metric '{monitor_metric}' did not improve "
-                            f"(current: {metric_value:.4f}, best: {self.prev_metric:.4f}). "
-                            f"Increasing kld_max to {self.value:.4f} for next epoch.")
+                self.log_info(
+                    f"Validation metric '{monitor_metric}' did not improve "
+                    f"(current: {metric_scalar:.4f}, best: {self.prev_metric:.4f}). "
+                    f"Increasing kld_max to {self.value:.4f} for next epoch."
+                )
+
+    def state_dict(self) -> dict:
+        return {
+            "value": float(self.value),
+            "prev_metric": float(self.prev_metric),
+        }
+
+    def load_state_dict(self, state: dict) -> None:
+        if "value" in state:
+            self.value = float(state["value"])
+        if "prev_metric" in state:
+            self.prev_metric = float(state["prev_metric"])
 

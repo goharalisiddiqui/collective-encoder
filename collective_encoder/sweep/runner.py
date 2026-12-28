@@ -6,7 +6,6 @@ import os
 from typing import Any, Dict, Optional
 
 import optuna
-import yaml
 from gslibs.utils.common import recursive_update
 
 import collective_encoder.ce_run_base as crb
@@ -181,8 +180,7 @@ class OptunaStudyRunner:
         base_train_config_path = self.config.get("base_train_config", None)
         if not base_train_config_path or not os.path.isfile(base_train_config_path):
             raise FileNotFoundError(f"Base training config file not found: {base_train_config_path}")
-        with open(base_train_config_path, "r") as f:
-            self.base_train_config = yaml.safe_load(f)
+        self.base_train_config = crb._read_config(base_train_config_path)
 
         # Allow study config to override or attach test plotters
         if "test_plotters" in self.config:
@@ -425,15 +423,10 @@ def main():
     """
     args = parse_args()
 
-    # Load defaults and user config via crb
+    # Load defaults and user config via crb (enforcing duplicate-key validation)
     default_config_path = crb.get_default_config_path(_SETTINGS)
-    config = {}
-    if os.path.isfile(default_config_path):
-        with open(default_config_path, "r") as f:
-            config = yaml.safe_load(f) or {}
-
-    with open(args.config, "r") as f:
-        user_cfg = yaml.safe_load(f) or {}
+    config = crb._read_config(default_config_path) if os.path.isfile(default_config_path) else {}
+    user_cfg = crb._read_config(args.config)
     recursive_update(config, user_cfg)
 
     if args.base_train_config:

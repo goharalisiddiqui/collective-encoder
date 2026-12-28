@@ -22,6 +22,7 @@ class CEMetricMAE(CEMetricBase):
         Additional keyword arguments.
     """
     _IDENTIFIER = "CEMetricMAE"
+    _REQUIRES_OUTPUT = True
     _OPTIONAL_ARGS = {
         'reduction': 'mean',
     }

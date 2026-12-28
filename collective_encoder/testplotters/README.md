@@ -9,8 +9,11 @@ All test plotters must inherit from `BaseTestPlotter` in `base.py`.
 ### `BaseTestPlotter`
 
 Inherits from `CEModule`. Subclasses implement:
-- `add_batch(self, inp, latent, output, labels, meta)` (or `collect_data` / `plot`): Accumulates batch predictions, latent representations, and ground-truth labels during the test loop.
-- `finish(self)` / `plot(self)`: Executed at the end of testing to compute metrics and write plots to `self.output_dir`.
+- `start(self)`: Resets internal batch buffers and metrics before a new test run.
+- `add_batch(self, inp, latent, output, labels, meta)`: Buffers batch predictions, latent representations, and ground-truth labels in lists for $O(N)$ concatenation during `finish()`.
+- `finish(self)` / `plot(self)`: Concatenates collected batches once and computes metrics/plots written to `self.output_dir`.
+
+Disentanglement metrics (`BaseDisentanglementMetric` subclasses and `DisentanglementPlotter`) additionally support an optional `seed` argument for deterministic RNG reproducibility and lazy subdirectory creation.
 
 ## Registration & Resolution
 

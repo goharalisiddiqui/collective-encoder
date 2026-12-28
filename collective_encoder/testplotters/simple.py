@@ -114,13 +114,22 @@ class SimplePlotter(BaseTestPlotter):
         else:
             eval_entries = corr_matrix.flatten()
 
+        eval_entries = np.asarray(eval_entries, dtype=float)
         eval_entries_abs = np.abs(eval_entries)
-        mean_val = float(np.mean(eval_entries))
-        max_val = float(np.max(eval_entries))
-        min_val = float(np.min(eval_entries))
-        mean_abs_val = float(np.mean(eval_entries_abs))
-        max_abs_val = float(np.max(eval_entries_abs))
-        min_abs_val = float(np.min(eval_entries_abs))
+        if np.any(np.isfinite(eval_entries)):
+            mean_val = float(np.nanmean(eval_entries))
+            max_val = float(np.nanmax(eval_entries))
+            min_val = float(np.nanmin(eval_entries))
+            mean_abs_val = float(np.nanmean(eval_entries_abs))
+            max_abs_val = float(np.nanmax(eval_entries_abs))
+            min_abs_val = float(np.nanmin(eval_entries_abs))
+        else:
+            mean_val = 0.0
+            max_val = 0.0
+            min_val = 0.0
+            mean_abs_val = 0.0
+            max_abs_val = 0.0
+            min_abs_val = 0.0
 
         self.set_metric(f"{corr_name}_mean", mean_val)
         self.set_metric(f"{corr_name}_avg", mean_val)

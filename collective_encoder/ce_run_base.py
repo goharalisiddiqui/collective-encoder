@@ -209,7 +209,13 @@ def set_global_seed(seed: int) -> None:
         pass
 
 
-def prepare_from_config(config: dict, settings: dict, debug: bool = False):
+def prepare_from_config(
+    config: dict,
+    settings: dict,
+    debug: bool = False,
+    explicit_keys: set = None,
+    preserve_run_dir: bool = False,
+):
     """
     Prepare runtime directory and metadata arguments from an existing config dict.
 
@@ -219,10 +225,17 @@ def prepare_from_config(config: dict, settings: dict, debug: bool = False):
         Configuration dictionary.
     settings : dict
         Module-specific settings (e.g., required keys, module name).
-    config_path : str, optional
-        Path to the configuration file, if available.
     debug : bool, optional
         Whether to run in debug mode.
+    explicit_keys : set of str, optional
+        Set of top-level keys explicitly provided by the user prior to merging
+        ``defaults.yaml``. When provided, stored under ``config['_explicit_config_keys']``
+        so :func:`load_model` only overrides checkpoint hyperparameters for
+        explicitly specified keys.
+    preserve_run_dir : bool, optional
+        When ``True`` (or when ``config.get('preserve_run_dir')`` is truthy),
+        debug overrides from ``debug.yaml`` will not overwrite ``outpath``,
+        ``outfolder``, ``nexp``, ``overwrite``, or ``output_to_file``.
 
     Returns
     -------
@@ -232,14 +245,21 @@ def prepare_from_config(config: dict, settings: dict, debug: bool = False):
     if 'module' not in settings:
         raise ValueError("Module name must be specified in settings.")
 
+    if explicit_keys is not None:
+        config['_explicit_config_keys'] = sorted(explicit_keys)
+
     required_keys = get_required_keys(settings)
     debug_config_path = get_debug_config_path(settings)
+    keep_run_dir = bool(preserve_run_dir or config.get('preserve_run_dir', False))
 
     if debug or config.get('debug', False):
         config['debug'] = True
         if os.path.isfile(debug_config_path):
             with open(debug_config_path, 'r') as f:
                 debug_cfg = yaml.safe_load(f) or {}
+            if keep_run_dir:
+                for dir_key in ('outpath', 'outfolder', 'nexp', 'overwrite', 'output_to_file'):
+                    debug_cfg.pop(dir_key, None)
             recursive_update(config, debug_cfg)
         if config.get('seed') is None:
             set_global_seed(0)
@@ -379,15 +399,24 @@ def _prepare(settings: dict, config_path: str = None, debug: bool = False):
     current_config = _read_config(config_path)
 
     # Update the default configuration with user-provided values
+    explicit_keys = set(current_config.keys())
     recursive_update(config, current_config)
 
-    config, settings = prepare_from_config(config, settings, debug=debug)
+    config, settings = prepare_from_config(
+        config,
+        settings,
+        debug=debug,
+        explicit_keys=explicit_keys,
+    )
 
     # Save the final resolved configuration (preserving raw user config alongside if present)
     run_dir = settings['run_dir']
     run_config_target = os.path.join(run_dir, "run_config.yaml")
+    config_to_save = {
+        k: v for k, v in config.items() if k != '_explicit_config_keys'
+    }
     with open(run_config_target, 'w') as f:
-        yaml.safe_dump(config, f, sort_keys=False)
+        yaml.safe_dump(config_to_save, f, sort_keys=False)
     if config_path and os.path.isfile(config_path):
         shutil.copy2(config_path, os.path.join(run_dir, "user_config.yaml"))
 
@@ -457,6 +486,16 @@ def load_datamodule(config, metargs):
                     continue
                 raise ValueError(f"Cannot override datamodule argument '{key}'. "
                                  f"Allowed keys: {_OVERRIDABLE_DMOD_ARGS}")
+            if key == "batch_size":
+                if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+                    raise ValueError(
+                        f"Overridden 'batch_size' must be a positive integer > 0, got {value!r}."
+                    )
+            elif key in ("val_batch_size", "test_batch_size", "num_workers", "lag"):
+                if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                    raise ValueError(
+                        f"Overridden '{key}' must be a non-negative integer >= 0, got {value!r}."
+                    )
             _log.info(f"Overriding datamodule argument '{key}' with "
                       f"value: {value}, previous value: {getattr(dm, key, 'N/A')}")
             dm_args[key] = value
@@ -560,8 +599,14 @@ def load_model(config, metargs, dm):
             'lr_warmup',
             'lr_warmup_args',
         )
+        explicit_keys = config.get('_explicit_config_keys', None)
+        explicit_set = set(explicit_keys) if explicit_keys is not None else None
         for key in _load_override_keys:
-            if key in config and config[key] is not None:
+            if (
+                key in config
+                and config[key] is not None
+                and (explicit_set is None or key in explicit_set)
+            ):
                 nn_args_saved[key] = config[key]
         nn_args = nn_cls.extract_args_from_datamodule(dm, nn_args_saved)
         model = nn_cls.load_from_checkpoint(nn_ckpt, args=nn_args, **metargs)

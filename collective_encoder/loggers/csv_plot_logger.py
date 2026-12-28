@@ -312,11 +312,11 @@ def plot_metrics_csv(
 
     num_panels = len(panels_to_plot)
     if num_panels > 0:
-        ncols = 2 if num_panels <= 4 else 3
+        ncols = 1 if num_panels == 1 else (2 if num_panels <= 4 else 3)
         nrows = math.ceil(num_panels / ncols)
 
         fig_sum, axes = plt.subplots(nrows, ncols, figsize=(6.0 * ncols, 4.0 * nrows), dpi=dpi)
-        axes_flat = np.array(axes).flatten() if num_panels > 1 else [axes]
+        axes_flat = np.atleast_1d(axes).ravel()
 
         for idx, item in enumerate(panels_to_plot):
             ax = axes_flat[idx]
