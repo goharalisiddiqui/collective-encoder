@@ -24,6 +24,13 @@ class CELossKLDGaussianMixture(CELossKLDUniformGaussian):
     _IDENTIFIER = "CELossKLDGaussianMixture"
     _REQUIRED_ARGS = CELossKLDUniformGaussian._REQUIRED_ARGS + ['n_components']
 
+    def __init__(self, args: Dict = None, **kwargs) -> None:
+        super().__init__(args=args, **kwargs)
+        if int(self.n_components) < 1:
+            self.raise_error(
+                f"n_components must be an integer >= 1, got {self.n_components}."
+            )
+
     def kld(self,
             inp: torch.Tensor,
             latent: torch.Tensor,
@@ -71,29 +78,47 @@ class CELossKLDGaussianMixture(CELossKLDUniformGaussian):
         z = meta.get("z_sample", latent)
         if z is None:
             z = mu
-        device, dtype = z.device, z.dtype
-        log_2pi = torch.log(torch.tensor(2.0 * torch.pi, device=device, dtype=dtype))
+
+        orig_dtype = z.dtype
+        calc_dtype = (
+            torch.float32
+            if orig_dtype in (torch.float16, torch.bfloat16)
+            else orig_dtype
+        )
+        mu_c = mu.to(dtype=calc_dtype)
+        logvar_c = torch.clamp(logvar.to(dtype=calc_dtype), min=-30.0, max=30.0)
+        z_c = z.to(dtype=calc_dtype)
+        device = z_c.device
+        log_2pi = torch.log(
+            torch.tensor(2.0 * torch.pi, device=device, dtype=calc_dtype)
+        )
 
         # Log-probability under encoder Gaussian q(z|x) = N(mu, exp(logvar)), shape: (B,)
         log_qz_x = -0.5 * torch.sum(
-            torch.pow(z - mu, 2) / torch.exp(logvar) + logvar + log_2pi,
+            (z_c - mu_c).pow(2) * torch.exp(-logvar_c) + logvar_c + log_2pi,
             dim=1,
         )
 
         # Prior component means: distinct equispaced centers along dim 0 when K > 1
-        latent_dim = z.shape[1]
+        latent_dim = z_c.shape[1]
         if n_components == 1:
-            comp_means = torch.zeros((1, latent_dim), device=device, dtype=dtype)
+            comp_means = torch.zeros((1, latent_dim), device=device, dtype=calc_dtype)
         else:
-            centers = torch.linspace(-1.0, 1.0, n_components, device=device, dtype=dtype)
-            comp_means = torch.zeros((n_components, latent_dim), device=device, dtype=dtype)
+            centers = torch.linspace(
+                -1.0, 1.0, n_components, device=device, dtype=calc_dtype
+            )
+            comp_means = torch.zeros(
+                (n_components, latent_dim), device=device, dtype=calc_dtype
+            )
             comp_means[:, 0] = centers
 
         # Evaluate log N(z; comp_mean_k, I) for every sample & component: shape (B, K)
-        diff = z.unsqueeze(1) - comp_means.unsqueeze(0)  # (B, K, D)
+        diff = z_c.unsqueeze(1) - comp_means.unsqueeze(0)  # (B, K, D)
         log_comp = -0.5 * torch.sum(diff.pow(2) + log_2pi, dim=2)  # (B, K)
-        log_weights = -torch.log(torch.tensor(float(n_components), device=device, dtype=dtype))
+        log_weights = -torch.log(
+            torch.tensor(float(n_components), device=device, dtype=calc_dtype)
+        )
         log_pz = torch.logsumexp(log_comp + log_weights, dim=1)  # (B,)
 
-        kld = log_qz_x - log_pz
+        kld = (log_qz_x - log_pz).to(dtype=orig_dtype)
         return kld

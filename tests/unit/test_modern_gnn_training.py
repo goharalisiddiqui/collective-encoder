@@ -450,7 +450,7 @@ def test_bge_modern_multispecies_end_to_end_and_checkpoint_reload(tmp_path) -> N
     assert model.losses["encdec"].loss_fn.beta == 0.05
 
     # Verify log_vars is registered as a module param (for GPU/ckpt) AND in AdamW no-decay group
-    assert "encdec_loss.log_vars" in dict(model.named_parameters())
+    assert "losses.encdec.log_vars" in dict(model.named_parameters())
     opt = model.configure_optimizers()["optimizer"]
     no_decay_ids = {
         id(p)

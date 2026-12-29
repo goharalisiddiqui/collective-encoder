@@ -13,7 +13,7 @@ Inherits from `CEModule`. Subclasses implement:
 - `add_batch(self, inp, latent, output, labels, meta)`: Buffers batch predictions, latent representations, and ground-truth labels in lists for $O(N)$ concatenation during `finish()`.
 - `finish(self)` / `plot(self)`: Concatenates collected batches once and computes metrics/plots written to `self.output_dir`.
 
-Disentanglement metrics (`BaseDisentanglementMetric` subclasses and `DisentanglementPlotter`) additionally support an optional `seed` argument for deterministic RNG reproducibility and lazy subdirectory creation.
+Disentanglement metrics (`BaseDisentanglementMetric` subclasses and `DisentanglementPlotter`) collect `["labels", "latent", "meta"]` (avoiding unnecessary input-data buffering for graph models like `BGE`), preserve configuration attributes across repeated `plot()` calls, and support an optional `seed` argument for deterministic RNG reproducibility and lazy subdirectory creation.
 
 ## Registration & Resolution
 

@@ -302,13 +302,17 @@ try:
             #                 f"which is not in the predefined selected_atoms {self.selected_atoms}"
             #             )
 
+            device = systems[0].positions.device
             if selected_atoms is None:
                 warnings.warn(
                     "No selected_atoms provided to MetatomicSoapPowerSpectrumDataset, "
                     "using predefined selected_atoms which can be incorrect."
                 )
                 selected_cores: mts.Labels = mts.Labels(
-                    "atom", torch.tensor(self.selected_atoms).reshape(-1, 1)
+                    "atom",
+                    torch.tensor(
+                        self.selected_atoms, dtype=torch.int32, device=device
+                    ).reshape(-1, 1),
                 )
             else:
                 selected_cores: mts.Labels = selected_atoms
@@ -329,26 +333,30 @@ try:
                 selected_atom_indices = selected_atom_indices[:, 1]
             selected_atom_indices = selected_atom_indices.flatten()
             selected_atom_indices_list: List[int] = selected_atom_indices.to(torch.int64).tolist()
+            included_types = self.included_types.to(device=device, dtype=torch.int32)
             for atom in selected_atom_indices_list:
                 desc_block = []
                 sel_map = mts.slice(
                                 spex,
                                 axis="samples",
                                 selection=mts.Labels(
-                                    "atom", torch.tensor([atom]).reshape(-1, 1)
+                                    "atom",
+                                    torch.tensor(
+                                        [atom], dtype=torch.int32, device=device
+                                    ).reshape(-1, 1),
                                 ),
                             )
-                n_types = self.included_types.shape[0]
+                n_types = included_types.shape[0]
                 pair_rows: List[torch.Tensor] = []
                 for i in range(n_types):
                     for j in range(i, n_types):
                         pair_rows.append(
-                            torch.stack([self.included_types[i], self.included_types[j]])
+                            torch.stack([included_types[i], included_types[j]])
                         )
                 pair_tensor = (
                     torch.stack(pair_rows, dim=0)
                     if len(pair_rows) > 0
-                    else torch.empty((0, 2), dtype=self.included_types.dtype, device=self.included_types.device)
+                    else torch.empty((0, 2), dtype=torch.int32, device=device)
                 )
                 sel_map = mts.slice(
                                 sel_map,

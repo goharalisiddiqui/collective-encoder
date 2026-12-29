@@ -114,12 +114,22 @@ class HeterogeneousCoordinatesDataModule(CoordinatesDataModule):
         self._initialize_datareaders()
 
         seq_len = getattr(self, "sequence_length", 1) or 1
+        stride = max(1, int(getattr(self, "stride", 1) or 1))
         dr_frame_budgets = [
             self._get_dr_max_frames(i) for i in range(len(self.datareaders))
         ]
-        total_datapoints = sum(f // seq_len for f in dr_frame_budgets)
+        # Each datareader's _get_dr_max_frames(i) already reflects
+        # ChunkProcessor.adjust_total_datapoints() and self.stride, so do not
+        # double-divide by seq_len when a ChunkProcessor is active.
+        chunk_step = max(1, (seq_len + stride - 1) // stride)
+        dr_datapoint_budgets = [
+            f if is_chunked else (f // chunk_step)
+            for f, is_chunked in zip(dr_frame_budgets, self._dr_has_chunk_processor())
+        ]
+        total_datapoints = sum(dr_datapoint_budgets)
         self.log_debug(
             f"Heterogeneous frame budgets per datareader: {dr_frame_budgets}, "
+            f"datapoint_budgets={dr_datapoint_budgets}, "
             f"sequence_length={seq_len}, total_datapoints={total_datapoints}"
         )
         if self.max_datapoints is None:
@@ -198,6 +208,27 @@ class HeterogeneousCoordinatesDataModule(CoordinatesDataModule):
             Maximum available strided datapoints for datareader ``idx``.
         """
         return len(self._get_dr_available_indices(idx))
+
+    def _dr_has_chunk_processor(self) -> List[bool]:
+        """
+        Return a per-datareader boolean list indicating whether a ``CHUNK``
+        processor is attached to each datareader.
+
+        Returns
+        -------
+        list of bool
+            ``True`` for each datareader with an active ``CHUNK`` processor.
+        """
+        flags: List[bool] = []
+        for dr in self.datareaders:
+            procs = dr.get_processors() if hasattr(dr, "get_processors") else []
+            flags.append(
+                any(
+                    str(getattr(p, "_IDENTIFIER", "")).upper() == "CHUNK"
+                    for p in procs
+                )
+            )
+        return flags
 
     def _initialize_datareaders(self) -> None:
         """
@@ -344,14 +375,38 @@ class HeterogeneousCoordinatesDataModule(CoordinatesDataModule):
         """
         self.split_indices_per_dr: List[Dict[str, np.ndarray]] = []
         seq_len = getattr(self, "sequence_length", 1) or 1
+        stride = max(1, int(getattr(self, "stride", 1) or 1))
+        chunk_step = max(1, (seq_len + stride - 1) // stride)
 
         train_counts = self._allocate_counts(self.train_size)
         val_counts = self._allocate_counts(self.validation_size)
-        test_counts = (
-            [self._get_dr_max_frames(i) // seq_len for i in range(len(self.datareaders))]
-            if self.test_full_dataset
-            else self._allocate_counts(self.test_size)
-        )
+        if self.test_full_dataset:
+            per_dr_caps = [
+                f if is_chunked else (f // chunk_step)
+                for f, is_chunked in zip(
+                    [self._get_dr_max_frames(i) for i in range(len(self.datareaders))],
+                    self._dr_has_chunk_processor(),
+                )
+            ]
+            if self.test_size >= sum(per_dr_caps):
+                test_counts = list(per_dr_caps)
+            else:
+                raw_alloc = self._allocate_counts(self.test_size)
+                test_counts = [min(c, cap) for c, cap in zip(raw_alloc, per_dr_caps)]
+                surplus = self.test_size - sum(test_counts)
+                while surplus > 0:
+                    progressed = False
+                    for idx_dr in range(len(test_counts)):
+                        if surplus <= 0:
+                            break
+                        if test_counts[idx_dr] < per_dr_caps[idx_dr]:
+                            test_counts[idx_dr] += 1
+                            surplus -= 1
+                            progressed = True
+                    if not progressed:
+                        break
+        else:
+            test_counts = self._allocate_counts(self.test_size)
         predict_counts = self._allocate_counts(self.predict_size)
         self.log_debug(
             f"Per-species split allocations (species={self.species_names}): "
@@ -410,7 +465,7 @@ class HeterogeneousCoordinatesDataModule(CoordinatesDataModule):
             idx_train = avail_indices[np.array(selected_pos[:c_train], dtype=int)]
             idx_val = avail_indices[np.array(selected_pos[c_train : c_train + c_val], dtype=int)]
             if self.test_full_dataset:
-                idx_test = avail_indices[np.array(candidate_pos, dtype=int)]
+                idx_test = avail_indices[np.array(candidate_pos[:c_test], dtype=int)]
             else:
                 idx_test = avail_indices[
                     np.array(selected_pos[c_train + c_val : c_train + c_val + c_test], dtype=int)
@@ -722,7 +777,7 @@ class HeterogeneousCoordinatesDataModule(CoordinatesDataModule):
                     for k in all_label_names:
                         if k in split_lbls:
                             t = torch.as_tensor(split_lbls[k])
-                            width = int(t.shape[1]) if t.ndim >= 2 else 1
+                            width = int(np.prod(t.shape[1:])) if t.ndim >= 2 else 1
                             key_max_dims[k] = max(key_max_dims[k], width)
         self.log_debug(f"Maximum label feature dimensions across species: {key_max_dims}")
 
@@ -779,7 +834,19 @@ class HeterogeneousCoordinatesDataModule(CoordinatesDataModule):
                     if len(pos_arr) != n_s:
                         pos_arr = np.arange(n_s, dtype=int)
                     f_idx_combined.extend(pos_arr.tolist())
-                    seg_combined.extend([int(self.species_ids[dr_i])] * n_s)
+                    dr_segs = getattr(
+                        self.datareaders[dr_i], "last_split_segment_ids", None
+                    )
+                    if (
+                        dr_segs is not None
+                        and len(dr_segs) > split_idx
+                        and len(dr_segs[split_idx]) == n_s
+                    ):
+                        seg_combined.extend(
+                            [(dr_i, int(s_id)) for s_id in dr_segs[split_idx]]
+                        )
+                    else:
+                        seg_combined.extend([dr_i] * n_s)
                 self._split_frame_indices[split_name] = f_idx_combined
                 self._split_segment_ids[split_name] = seg_combined
 
@@ -829,14 +896,16 @@ class HeterogeneousCoordinatesDataModule(CoordinatesDataModule):
             + len(self.test_data)
             + len(self.predict_data)
         )
+        first_non_empty = next(
+            (
+                ds
+                for ds in (self.train_data, self.predict_data, self.val_data, self.test_data)
+                if ds is not None and len(ds) > 0
+            ),
+            None,
+        )
         self.datapoint_shape = (
-            self.train_data.get_datapoint_shape()
-            if len(self.train_data) > 0
-            else (
-                self.predict_data.get_datapoint_shape()
-                if len(self.predict_data) > 0
-                else ()
-            )
+            first_non_empty.get_datapoint_shape() if first_non_empty is not None else ()
         )
 
         self.log_msg(

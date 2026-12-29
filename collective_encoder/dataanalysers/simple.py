@@ -1,9 +1,11 @@
 import os
-from multiprocessing import Pool
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 from matplotlib import pyplot as plt
+from matplotlib.backends.backend_agg import FigureCanvasAgg
+from matplotlib.figure import Figure
 from tqdm import tqdm
 
 from .base import BaseDataAnalyser
@@ -14,7 +16,7 @@ def _render_histogram_worker(
 ) -> Optional[str]:
     """
     Worker function that computes histogram statistics and renders a 1-D histogram
-    plot to disk.
+    plot to disk using matplotlib's thread-safe object-oriented API.
 
     Parameters
     ----------
@@ -39,8 +41,9 @@ def _render_histogram_worker(
     xlabel = spec.get("xlabel", var_key)
     title = spec.get("title", f"Distribution of {xlabel}")
 
-    plt.switch_backend("Agg")
-    fig, ax = plt.subplots(figsize=(7, 5))
+    fig = Figure(figsize=(7, 5))
+    FigureCanvasAgg(fig)
+    ax = fig.add_subplot(111)
     ax.hist(
         finite_vals,
         bins=bins,
@@ -72,7 +75,6 @@ def _render_histogram_worker(
 
     fn = os.path.join(outpath, f"{fname}.png")
     fig.savefig(fn, dpi=150)
-    plt.close(fig)
     return fn
 
 
@@ -102,6 +104,16 @@ class SimpleDataAnalyser(BaseDataAnalyser):
         plot.update({
             "tag":  self.label,
         })
+
+    def after_correlation_matrix(
+        self,
+        corr: Dict[str, Any],
+        corr_matrix: np.ndarray,
+        fig: plt.Figure,
+        axes: np.ndarray,
+    ) -> None:
+        if self.label:
+            corr.update({"tag": self.label})
 
     def parse_data(self, data) -> Tuple[Dict[str, np.ndarray], Dict[str, np.ndarray]]:
         """
@@ -188,11 +200,13 @@ class SimpleDataAnalyser(BaseDataAnalyser):
 
         desc = f"Plotting histograms ({self.label})" if self.label else "Plotting histograms"
         if self.parallel and len(tasks) > 1 and self.logger_type != "WandbLogger":
+            # Use ThreadPoolExecutor with OO FigureCanvasAgg instead of POSIX fork() Pool
+            # to avoid fork deadlocks after matplotlib/OpenMP/CUDA initialization.
             n_workers = min(len(tasks), os.cpu_count() or 1)
-            with Pool(processes=n_workers) as pool:
+            with ThreadPoolExecutor(max_workers=n_workers) as executor:
                 saved_paths = list(
                     tqdm(
-                        pool.imap(_render_histogram_worker, tasks),
+                        executor.map(_render_histogram_worker, tasks),
                         total=len(tasks),
                         desc=desc,
                         disable=not self.verbose,

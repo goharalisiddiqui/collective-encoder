@@ -115,10 +115,16 @@ class TimeLaggedDataset(Dataset):
                 if segment_ids is not None
                 else [0] * n_base
             )
-            pos_map = {
-                (seg, f_idx): pos
-                for pos, (seg, f_idx) in enumerate(zip(seg_list, f_idx_list))
-            }
+            pos_map = {}
+            for pos, (seg, f_idx) in enumerate(zip(seg_list, f_idx_list)):
+                key = (seg, f_idx)
+                if key in pos_map:
+                    raise ValueError(
+                        f"Duplicate (segment_id, frame_index) key {key!r} at positions "
+                        f"{pos_map[key]} and {pos} in TimeLaggedDataset. Ensure distinct "
+                        f"trajectories use unique segment_ids and unique frame_indices."
+                    )
+                pos_map[key] = pos
             pairs: List[Tuple[int, int]] = []
             for pos, (seg, f_idx) in enumerate(zip(seg_list, f_idx_list)):
                 dst_pos = pos_map.get((seg, f_idx + lag))

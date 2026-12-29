@@ -82,7 +82,7 @@ class SearchSpace:
                     step = int(spec.get("step", 1))
                     grid[param_name] = list(range(low, high + 1, step))
                 elif param_type in ("float", "real") and "values" in spec:
-                    grid[param_name] = list(spec["values"])
+                    grid[param_name] = [float(v) for v in spec["values"]]
                 else:
                     raise ValueError(f"Parameter '{param_name}' with spec {spec} cannot be converted to a discrete grid.")
             # Fixed scalar constants are not suggested via trial.suggest_* so omit from GridSampler grid

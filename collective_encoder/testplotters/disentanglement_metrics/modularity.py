@@ -5,6 +5,7 @@ import numpy as np
 from sklearn.linear_model import Ridge
 from sklearn.metrics import r2_score
 from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import StandardScaler
 
 from collective_encoder.testplotters.disentanglement_metrics.base import (
     BaseDisentanglementMetric,
@@ -25,7 +26,7 @@ class DisentanglementModularityMetric(BaseDisentanglementMetric):
        - For dimension i, find the factor with maximum mutual information:
          k_i* = argmax_k I(z_i; v_k), with peak value \mu_i* = I(z_i; v_{k_i*}).
        - Compute the modularity score for dimension i:
-         M_i = \sum_{k \ne k_i*} (1 - I(z_i; v_k) / \mu_i*)^2 / (K - 1)  (if \mu_i* > 0, else 0).
+         M_i = 1 - \sum_{k \ne k_i*} (I(z_i; v_k) / \mu_i*)^2 / (K - 1)  (if \mu_i* > 0, else 0).
     3. Overall Modularity Score:
        M = (1 / D) \sum_{i=1}^D M_i \in [0, 1].
     4. Explicitness:
@@ -112,11 +113,14 @@ class DisentanglementModularityMetric(BaseDisentanglementMetric):
                     test_size=test_split_ratio,
                     random_state=int(rng.integers(0, 2**31 - 1)),
                 )
+                scaler = StandardScaler()
+                z_tr_scaled = scaler.fit_transform(z_tr)
+                z_te_scaled = scaler.transform(z_te)
                 r2_scores = []
                 for k in range(num_factors):
                     reg = Ridge(alpha=1.0)
-                    reg.fit(z_tr, y_tr[:, k])
-                    y_pred = reg.predict(z_te)
+                    reg.fit(z_tr_scaled, y_tr[:, k])
+                    y_pred = reg.predict(z_te_scaled)
                     r2_scores.append(max(0.0, float(r2_score(y_te[:, k], y_pred))))
                 all_explicitness_scores.append(float(np.mean(r2_scores)))
 

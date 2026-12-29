@@ -542,8 +542,16 @@ class CSVPlotLogger(CSVLogger):
         """
         super().log_metrics(metrics, step=step)
         if self.plot_each_epoch and "epoch" in metrics:
+            has_epoch_metric = any(
+                k.startswith("val_") or k.endswith("_epoch")
+                for k in metrics.keys()
+            )
             epoch = metrics["epoch"]
-            if isinstance(epoch, (int, float)) and int(epoch) > self._last_plotted_epoch:
+            if (
+                has_epoch_metric
+                and isinstance(epoch, (int, float))
+                and int(epoch) > self._last_plotted_epoch
+            ):
                 self._last_plotted_epoch = int(epoch)
                 super().save()  # Flush CSV to disk before rendering
                 try:

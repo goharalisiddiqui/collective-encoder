@@ -47,12 +47,19 @@ class TICAModule(nn.Module):
         dtype : torch.dtype, optional
             Floating-point precision for internal computations and buffers, by
             default ``TENSOR_PRECISION``.
+
+        Raises
+        ------
+        ValueError
+            If ``lag < 1``.
         """
         super().__init__()
 
         self.input_dim = int(input_dim)
         self.latent_dim = int(latent_dim)
         self.lag = int(lag)
+        if self.lag < 1:
+            raise ValueError(f"lag must be an integer >= 1, got {lag}.")
         self.epsilon = float(epsilon)
         self.center = bool(center)
         self.dtype = dtype

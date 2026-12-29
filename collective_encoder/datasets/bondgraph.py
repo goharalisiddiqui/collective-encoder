@@ -68,7 +68,10 @@ def _compute_graph_worker(args):
     """Worker: computes and saves graphs for a chunk of (global_idx, structure, label) items.
     Takes a single packed tuple so it is compatible with pool.imap.
     """
-    if len(args) == 6:
+    label_prefix = "y"
+    if len(args) == 7:
+        worker_id, items, bond_indices, graphs_dir, verbose, dtype, label_prefix = args
+    elif len(args) == 6:
         worker_id, items, bond_indices, graphs_dir, verbose, dtype = args
     else:
         worker_id, items, bond_indices, graphs_dir, verbose = args
@@ -82,7 +85,7 @@ def _compute_graph_worker(args):
                                              dynamic_ncols=True):
         graph = _compute_graph(structure, bond_indices, dtype=dtype)
         if label is not None:
-            _attach_graph_label(graph, label, dtype)
+            _attach_graph_label(graph, label, dtype, prefix=label_prefix)
         torch.save(graph, os.path.join(graphs_dir, f"graph_{global_idx}.pt"))
 
 
@@ -315,7 +318,15 @@ class BondGraphDataset(BaseGraphDataset):
             chunks = [c for c in chunks if c]
 
             args = [
-                (i, chunk, self.bond_indices, precomputed_graphs_dir, self.verbose, self.dtype)
+                (
+                    i,
+                    chunk,
+                    self.bond_indices,
+                    precomputed_graphs_dir,
+                    self.verbose,
+                    self.dtype,
+                    self._GRAPH_LABEL_PREFIX,
+                )
                 for i, chunk in enumerate(chunks)
             ]
 

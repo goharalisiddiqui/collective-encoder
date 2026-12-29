@@ -67,16 +67,27 @@ class KLDAutoScheduler(KLDSchedulerBase):
         return self.value
 
     def on_validation_epoch_end(self, plmodule: pl.LightningModule):
-        if getattr(plmodule.trainer, "sanity_checking", False):
+        if plmodule is None:
+            return
+        if "_trainer" in getattr(plmodule, "__dict__", {}) or isinstance(
+            plmodule, pl.LightningModule
+        ):
+            trainer = getattr(plmodule, "_trainer", None)
+        else:
+            try:
+                trainer = getattr(plmodule, "trainer", None)
+            except RuntimeError:
+                trainer = None
+        if trainer is None or getattr(trainer, "sanity_checking", False):
             return
 
         monitor_metric = self.monitor_metric
 
-        metric_value = plmodule.trainer.callback_metrics.get(monitor_metric)
+        metric_value = trainer.callback_metrics.get(monitor_metric)
         if metric_value is None:
             self.raise_error(
                 f"Monitor metric '{monitor_metric}' not found in callback metrics. "
-                f" Found metrics: {list(plmodule.trainer.callback_metrics.keys())}. "
+                f" Found metrics: {list(trainer.callback_metrics.keys())}. "
             )
         if isinstance(metric_value, torch.Tensor):
             metric_scalar = float(metric_value.detach().item())

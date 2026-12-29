@@ -267,7 +267,7 @@ class TrajectoryReaderBase(BaseDataReader, ABC):
 
             if len(index_list) == 0:
                 self.log_debug(f"Split/sequence {seq_idx} is empty; skipping read.")
-                traj, label, failed = [], [], []
+                traj, label, failed, surviving_slots = [], [], [], []
             elif not self.parallel or len(index_list) < 8:  # Threshold for parallel processing
                 # Sequential read
                 args = (0, self.u, self.selection, self.atns,
@@ -276,7 +276,7 @@ class TrajectoryReaderBase(BaseDataReader, ABC):
                     f"Reading sequence {seq_idx} sequentially ({len(index_list)} frames): "
                     f"{[int(x) for x in index_list]}"
                 )
-                traj, label, failed = _read_and_label(args)
+                traj, label, failed, surviving_slots = _read_and_label_with_slots(args)
             else:
                 # Parallel read
                 n_workers = min(16, os.cpu_count() or 1, max(1, len(index_list)))
@@ -313,8 +313,11 @@ class TrajectoryReaderBase(BaseDataReader, ABC):
                         original_idx = worker_idx + local_slot * eff_workers
                         traj_slots[original_idx] = read_traj
                         label_slots[original_idx] = read_label
-                traj = [item for item in traj_slots if item is not None]
-                label = [item for item in label_slots if item is not None]
+                surviving_slots = [
+                    idx for idx, item in enumerate(traj_slots) if item is not None
+                ]
+                traj = [traj_slots[idx] for idx in surviving_slots]
+                label = [label_slots[idx] for idx in surviving_slots]
 
             self._validate_traj_length(
                 indices=index_list,
@@ -324,7 +327,8 @@ class TrajectoryReaderBase(BaseDataReader, ABC):
             )
 
             # Apply post-processors and track surviving pre-filter frame positions
-            split_positions = np.arange(len(traj), dtype=int)
+            # (preserving original slot gaps from any dropped/unreadable frames).
+            split_positions = np.asarray(surviving_slots, dtype=int)
             for processor in self.processors:
                 if (
                     hasattr(processor, "should_apply_to_split")

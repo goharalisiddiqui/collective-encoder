@@ -153,7 +153,7 @@ class DeepTICA(CENetBase):
             "tica_timescales", torch.zeros(self.latent_dim, dtype=TENSOR_PRECISION)
         )
         self.register_buffer("tica_fitted", torch.tensor(False, dtype=torch.bool))
-        self._tica_head_epoch: int = -1
+        self._tica_head_global_step: int = -1
 
         self.losses = torch.nn.ModuleDict({
             "tica_loss": CELossDeepTICA(
@@ -570,10 +570,12 @@ class DeepTICA(CENetBase):
     def on_validation_epoch_start(self) -> None:
         """Refresh the persistent linear TICA head before validation and checkpointing."""
         trainer = getattr(self, "_trainer", None)
+        if getattr(trainer, "sanity_checking", False):
+            return
         dm = getattr(trainer, "datamodule", None) if trainer is not None else None
         if dm is not None and int(getattr(dm, "lag", 0) or 0) > 0:
             self.fit_tica_head(dm)
-            self._tica_head_epoch = int(getattr(self, "current_epoch", -1))
+            self._tica_head_global_step = int(getattr(self, "global_step", -1))
 
     def on_train_end(self) -> None:
         """Ensure the linear TICA head is fitted and up to date at the end of training.
@@ -585,10 +587,10 @@ class DeepTICA(CENetBase):
         dm = getattr(trainer, "datamodule", None) if trainer is not None else None
         if dm is None or int(getattr(dm, "lag", 0) or 0) <= 0:
             return
-        cur_epoch = int(getattr(self, "current_epoch", -1))
-        if not bool(self.tica_fitted.item()) or self._tica_head_epoch != cur_epoch:
+        cur_step = int(getattr(self, "global_step", -1))
+        if not bool(self.tica_fitted.item()) or self._tica_head_global_step != cur_step:
             self.fit_tica_head(dm)
-            self._tica_head_epoch = cur_epoch
+            self._tica_head_global_step = cur_step
 
     def print_hparams(self) -> None:
         super().print_hparams()
@@ -905,16 +907,44 @@ class MetatomicModelDeepTICA(torch.nn.Module):
         self.latent_dim = int(latent_dim)
         self.project_tica = bool(project_tica)
 
+        enc_dtype: Optional[torch.dtype] = None
+        for param in encoder.parameters():
+            if param.is_floating_point():
+                enc_dtype = param.dtype
+                break
+
+        default_dtype = enc_dtype or torch.get_default_dtype()
+        mean_buf = (
+            dmean.detach().clone()
+            if isinstance(dmean, torch.Tensor)
+            else torch.zeros(1, dtype=default_dtype)
+        )
+        range_buf = (
+            drange.detach().clone()
+            if isinstance(drange, torch.Tensor)
+            else torch.ones(1, dtype=default_dtype)
+        )
+        tmean_buf = (
+            tica_mean.detach().clone()
+            if isinstance(tica_mean, torch.Tensor)
+            else torch.zeros(1, dtype=default_dtype)
+        )
+        tcomp_buf = (
+            tica_components.detach().clone()
+            if isinstance(tica_components, torch.Tensor)
+            else torch.ones((1, 1), dtype=default_dtype)
+        )
+        if enc_dtype is not None:
+            mean_buf = mean_buf.to(dtype=enc_dtype)
+            range_buf = range_buf.to(dtype=enc_dtype)
+            tmean_buf = tmean_buf.to(dtype=enc_dtype)
+            tcomp_buf = tcomp_buf.to(dtype=enc_dtype)
+
         self.register_buffer("normIn", torch.tensor(normIn, dtype=torch.bool))
-        self.register_buffer("Mean", dmean if dmean is not None else torch.zeros(1))
-        self.register_buffer("Range", drange if drange is not None else torch.ones(1))
-        self.register_buffer(
-            "tica_mean", tica_mean if tica_mean is not None else torch.zeros(1)
-        )
-        self.register_buffer(
-            "tica_components",
-            tica_components if tica_components is not None else torch.ones((1, 1)),
-        )
+        self.register_buffer("Mean", mean_buf)
+        self.register_buffer("Range", range_buf)
+        self.register_buffer("tica_mean", tmean_buf)
+        self.register_buffer("tica_components", tcomp_buf)
 
     @torch.jit.unused
     def get_metatomic_outputs(self) -> Dict[str, Any]:
@@ -951,13 +981,18 @@ class MetatomicModelDeepTICA(torch.nn.Module):
         """
         if x.dim() > 2:
             x = x.reshape(x.size(0), -1)
+        if x.dtype != self.Mean.dtype:
+            x = x.to(dtype=self.Mean.dtype)
         if self.normIn:
             mean_expanded = self.Mean.view(1, -1).expand_as(x)
             range_expanded = self.Range.view(1, -1).expand_as(x)
             x = (x - mean_expanded) / range_expanded
         h = self.encoder(x)
         if self.project_tica:
-            return torch.matmul(h - self.tica_mean, self.tica_components)
+            return torch.matmul(
+                h - self.tica_mean.to(dtype=h.dtype),
+                self.tica_components.to(dtype=h.dtype),
+            )
         return h[:, : self.latent_dim]
 
 
@@ -971,11 +1006,16 @@ class MetatomicModelVDeepTICA(MetatomicModelDeepTICA):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         if x.dim() > 2:
             x = x.reshape(x.size(0), -1)
+        if x.dtype != self.Mean.dtype:
+            x = x.to(dtype=self.Mean.dtype)
         if self.normIn:
             mean_expanded = self.Mean.view(1, -1).expand_as(x)
             range_expanded = self.Range.view(1, -1).expand_as(x)
             x = (x - mean_expanded) / range_expanded
         mu, _ = self.encoder(x)
         if self.project_tica:
-            return torch.matmul(mu - self.tica_mean, self.tica_components)
+            return torch.matmul(
+                mu - self.tica_mean.to(dtype=mu.dtype),
+                self.tica_components.to(dtype=mu.dtype),
+            )
         return mu[:, : self.latent_dim]

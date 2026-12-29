@@ -28,5 +28,5 @@ Data analysers are registered under the `"dataanalysers"` kind in [`__init__.py`
 
 | Registry Key | Class | Description |
 | :--- | :--- | :--- |
-| `SIMPLE` | `SimpleDataAnalyser` | Extracts labels and datapoint features from tabular/structural datasets and generates 1D sequences, histograms, 2D scatter plots, and correlation matrices. |
-| `GRAPH` | `GraphDataAnalyser` | Extracts bond-graph topology attributes and plots bond-length, angle, and dihedral distributions. |
+| `SIMPLE` | `SimpleDataAnalyser` | Extracts labels and datapoint features from tabular/structural datasets and generates 1D sequences, thread-safe OO histograms, split-tagged 2D scatter plots, and `NaN`-safe pairwise split-tagged correlation matrices. |
+| `GRAPH` | `GraphDataAnalyser` | Extracts bond-graph topology attributes (masking heterogeneous padding as `NaN`) and plots bond-length, angle, dihedral distributions, and correlation matrices. |

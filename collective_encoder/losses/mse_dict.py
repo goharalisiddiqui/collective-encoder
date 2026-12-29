@@ -142,7 +142,13 @@ class CELossMSEDict(CELossBase):
                 if valid.any():
                     raw_loss = loss_fn(out_t[valid], lbl_t[valid])
                 else:
-                    raw_loss = torch.zeros((), device=out_t.device, dtype=out_t.dtype)
+                    # Preserve autograd connectivity and avoid NaN * 0 = NaN on padded outputs
+                    raw_loss = (
+                        torch.nan_to_num(
+                            out_t, nan=0.0, posinf=0.0, neginf=0.0
+                        ).sum()
+                        * 0.0
+                    )
                     has_valid = False
             else:
                 raw_loss = loss_fn(out_t, lbl_t)
@@ -159,7 +165,12 @@ class CELossMSEDict(CELossBase):
                 if has_valid:
                     term = precision * raw_loss * weight + 0.5 * log_var
                 else:
-                    term = raw_loss
+                    term = raw_loss + (
+                        self.log_vars[idx].to(
+                            device=raw_loss.device, dtype=raw_loss.dtype
+                        )
+                        * 0.0
+                    )
                 terms.append(term)
                 logged_losses[key] = raw_loss.detach()
                 logged_losses[f"w_{key}"] = precision.detach()

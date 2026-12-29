@@ -252,7 +252,7 @@ def _build_labeler(name: str) -> FactoryFn:
             args = {
                 "selection_centers": "index 0",
                 "selection_neighbors": "index 1:5",
-                "cutoff": 5.0,
+                "cutoff_distance": 5.0,
             }
             kw = {"universe": u, **metargs}
             indices = [0, 1, 2]
@@ -284,17 +284,17 @@ def _build_labeler(name: str) -> FactoryFn:
             indices = [0, 1, 2]
             reinit_kw = {"dataframe": df}
         elif name in ("STRUCTURE_FACTOR", "STATIC_STRUCTURE_FACTOR"):
-            args = {"q_min": 0.5, "q_max": 3.0, "n_q": 6, "q_bins": 5}
+            args = {"q_min": 0.5, "q_max": 3.0, "q_num": 6}
             kw = {"universe": u, **metargs}
             indices = [0, 1]
             reinit_kw = {"universe": u}
         elif name == "DEBYE_STRUCTURE_FACTOR":
-            args = {"q_min": 0.5, "q_max": 3.0, "n_q": 5}
+            args = {"q_min": 0.5, "q_max": 3.0, "q_num": 5}
             kw = {"universe": u, **metargs}
             indices = [0, 1]
             reinit_kw = {"universe": u}
         elif name in ("STEINHARDT_ORDER_PARAMETER", "STEINHARDT"):
-            args = {"l_list": [4], "cutoff": 5.0}
+            args = {"degrees": [4], "cutoff_distance": 5.0}
             kw = {"universe": u, **metargs}
             indices = [0, 1]
             reinit_kw = {"universe": u}

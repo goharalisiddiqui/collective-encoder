@@ -17,6 +17,18 @@ class CoarseGrainProcessor(BaseDataProcessor):
         'cg_window',
     ]
 
+    def __init__(self, args=None, **kwargs):
+        super().__init__(args=args, **kwargs)
+        if (
+            isinstance(self.cg_window, bool)
+            or not isinstance(self.cg_window, int)
+            or self.cg_window < 1
+        ):
+            self.raise_error(
+                f"'cg_window' must be a positive integer >= 1, got {self.cg_window!r}.",
+                ValueError,
+            )
+
     def adjust_total_datapoints(self, total: int) -> int:
         return total
 

@@ -8,8 +8,8 @@ All models inherit from `CEModelBase` (`base.py`). Deep learning models trained 
 
 ### `CEModelBase` & `CENetBase`
 
-- **`CEModelBase`**: Manages input normalization buffers (`Mean`, `Range`, `normIn`, `normSet`), dynamic parameter dtype inference (`_get_model_dtype()`), encoding/decoding interfaces (`encoder`, `decoder`, `forward`), test plotter lifecycle, and checkpoint serialization.
-- **`CENetBase`**: Adds PyTorch Lightning lifecycle methods (`training_step`, `validation_step`, `test_step`, `configure_optimizers`), `nn.ModuleDict`-backed `self.losses` (ensuring parameterized/stateful losses participate in `.to()`, `.state_dict()`, and precision casting), loss/metric aggregation, and learning rate scheduling.
+- **`CEModelBase`**: Manages input normalization buffers (`Mean`, `Range`, `normIn`, `normSet`), dynamic parameter dtype inference (`_get_model_dtype()`), encoding/decoding interfaces (`encoder`, `decoder`, `forward`), test plotter lifecycle, and checkpoint serialization (`load_from_checkpoint` accepts explicit `map_location` and `strict` options, invokes `on_load_checkpoint`, and warns on key mismatches).
+- **`CENetBase`**: Adds PyTorch Lightning lifecycle methods (`training_step`, `validation_step`, `test_step`, `configure_optimizers`), `nn.ModuleDict`-backed `self.losses` (auto-wrapping dicts of `nn.Module` losses while still permitting plain dicts containing custom non-`nn.Module` callables), loss/metric aggregation, and learning rate scheduling.
 
 ## Registration & Resolution
 
@@ -34,7 +34,7 @@ Models are registered under the `"models"` kind in [`__init__.py`](__init__.py) 
 | `EDVAE` | `EDVAE` | Embedded Deterministic Variational Autoencoder (supports `embedding_type="flatten"` for multi-dimensional structural tensors). |
 | `DeepTICA` | `DeepTICA` | Nonlinear Deep Time-lagged Independent Component Analysis encoder (Bonati et al., *PNAS* 2021) trained on time-lagged pairs (`datamodule_args.lag > 0`) with `CELossDeepTICA` and a persistent linear TICA projection head (`project_tica: True`), full checkpoint persistence, and TorchScript/Metatomic export. |
 | `VDeepTICA` | `VDeepTICA` | Variational Information-Bottleneck Deep-TICA combining a `VariationalNN` encoder with `CELossDeepTICA` on reparametrized time-lagged pairs `(z_t, z_{t+lag})` and `beta * KLD` bottleneck regularization (`project_tica: False` by default to preserve 1-to-1 per-dimension KLD alignment). |
-| `BGE` | `BondGraphEncoderDecoder` | Bond Graph Autoencoder operating on molecular graph representations (supports edge updates via `encoder_args.update_edges: true`, Kendall uncertainty weighting, and automorphism-invariant alignment). |
+| `BGE` | `BondGraphEncoderDecoder` | Bond Graph Autoencoder operating on molecular graph representations (supports edge updates via `encoder_args.update_edges: true`, Kendall uncertainty weighting stored cleanly under `losses.encdec` with automatic migration of legacy `encdec_loss.*` checkpoints, and automorphism-invariant alignment). |
 
 #### `DeepTICA` & `VDeepTICA` Configuration Notes
 

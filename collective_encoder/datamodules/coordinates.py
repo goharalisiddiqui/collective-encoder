@@ -292,7 +292,8 @@ class CoordinatesDataModule(BaseDataModule):
         )
         self.log_info("Finished reading trajectory data and labels.")
 
-        # Cache surviving pre-filter frame positions per split for gap-safe time-lagged pairing
+        # Cache surviving pre-filter frame positions and segment IDs per split
+        # for gap-safe and boundary-safe time-lagged pairing
         split_positions = getattr(self.datareader, "last_split_frame_positions", None)
         split_names = ("train", "val", "test", "predict")
         if split_positions is not None and len(split_positions) >= 4:
@@ -302,6 +303,15 @@ class CoordinatesDataModule(BaseDataModule):
             }
         else:
             self._split_frame_indices = {}
+
+        split_segments = getattr(self.datareader, "last_split_segment_ids", None)
+        if split_segments is not None and len(split_segments) >= 4:
+            self._split_segment_ids = {
+                name: np.asarray(split_segments[i], dtype=int).tolist()
+                for i, name in enumerate(split_names)
+            }
+        else:
+            self._split_segment_ids = {}
 
         # Cache lightweight sample frame snapshots before release_reader_memory() so
         # get_fake_systems() works cleanly without requiring an open trajectory reader.
@@ -318,7 +328,13 @@ class CoordinatesDataModule(BaseDataModule):
                             else [has_cell, has_cell, has_cell]
                         )
                         pbc_flags = [bool(p) and has_cell for p in raw_pbc]
+                        frame_atns = (
+                            np.asarray(frame.get_atomic_numbers(), dtype=np.int32).copy()
+                            if hasattr(frame, "get_atomic_numbers")
+                            else np.asarray(self.atomic_numbers, dtype=np.int32).copy()
+                        )
                         self._sample_fake_frames.append({
+                            "atomic_numbers": frame_atns,
                             "positions": np.asarray(frame.positions, dtype=np.float64).copy(),
                             "cell": cell_arr.copy(),
                             "pbc": pbc_flags,
@@ -478,12 +494,21 @@ class CoordinatesDataModule(BaseDataModule):
 
         target_dtype = dtype if dtype is not None else torch.get_default_dtype()
         at_types = self.atomic_numbers
+        default_at_types = (
+            at_types[0]
+            if isinstance(at_types, (list, tuple))
+            and len(at_types) > 0
+            and isinstance(at_types[0], (list, tuple, np.ndarray))
+            else at_types
+        )
 
         cached_snaps = getattr(self, "_sample_fake_frames", None)
         if cached_snaps:
             return [
                 System(
-                    types=torch.tensor(at_types, dtype=torch.int32),
+                    types=torch.tensor(
+                        snap.get("atomic_numbers", default_at_types), dtype=torch.int32
+                    ),
                     positions=torch.tensor(snap["positions"], dtype=target_dtype),
                     cell=torch.tensor(snap["cell"], dtype=target_dtype),
                     pbc=torch.tensor(snap["pbc"], dtype=torch.bool),
@@ -511,10 +536,10 @@ class CoordinatesDataModule(BaseDataModule):
                     break
 
         if not sample_frames:
-            n_atoms = len(at_types)
+            n_atoms = len(default_at_types)
             return [
                 System(
-                    types=torch.tensor(at_types, dtype=torch.int32),
+                    types=torch.tensor(default_at_types, dtype=torch.int32),
                     positions=torch.zeros((n_atoms, 3), dtype=target_dtype),
                     cell=torch.zeros((3, 3), dtype=target_dtype),
                     pbc=torch.tensor([False, False, False], dtype=torch.bool),
@@ -531,9 +556,14 @@ class CoordinatesDataModule(BaseDataModule):
                 else [has_cell, has_cell, has_cell]
             )
             pbc_flags = [bool(p) and has_cell for p in raw_pbc]
+            frame_types = (
+                frame.get_atomic_numbers()
+                if hasattr(frame, "get_atomic_numbers")
+                else default_at_types
+            )
             fake_systems.append(
                 System(
-                    types=torch.tensor(at_types, dtype=torch.int32),
+                    types=torch.tensor(frame_types, dtype=torch.int32),
                     positions=torch.tensor(frame.positions, dtype=target_dtype),
                     cell=torch.tensor(cell_arr, dtype=target_dtype),
                     pbc=torch.tensor(pbc_flags, dtype=torch.bool),

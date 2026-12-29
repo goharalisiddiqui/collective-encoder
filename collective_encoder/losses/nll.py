@@ -68,7 +68,11 @@ class CELossNLL(CELossBase):
         logvar_x = torch.clamp(logvar_x, min=-4.0, max=4.0) # Clamp log-variance to prevent numerical instability in exp/log operations
         sd = torch.exp(0.5 * logvar_x) + EPSILON
         p_x = Normal(mu_x, sd)
-        loss_rec = -torch.sum(p_x.log_prob(target), dim=1)
+        reduce_dims = tuple(range(1, target.ndim))
+        if reduce_dims:
+            loss_rec = -torch.sum(p_x.log_prob(target), dim=reduce_dims)
+        else:
+            loss_rec = -p_x.log_prob(target)
 
         loss_rec = torch.mean(loss_rec)
 

@@ -2,7 +2,7 @@
 
 import logging
 import os
-from typing import List, Optional, Tuple, Union
+from typing import Any, List, Optional, Tuple, Union
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -108,14 +108,127 @@ def _resolve_metric_columns(df: pd.DataFrame, metrics: Optional[Union[str, List[
     return result
 
 
-def plot_latent_elbow_static(df: pd.DataFrame, output_dir: str) -> Optional[str]:
-    """Plots Latent Space Dimension vs. Loss elbow curve."""
+_MAXIMIZE_METRIC_KEYWORDS = {
+    "mig", "beta_score", "beta_vae", "factor_score", "factor_vae",
+    "dci", "modularity", "explicitness", "sap", "accuracy", "acc",
+    "r2", "r_squared", "disentanglement", "score",
+}
+
+
+def _normalize_direction(direction: Any) -> str:
+    """
+    Normalize an Optuna direction enum or string to ``"minimize"`` or ``"maximize"``.
+
+    Parameters
+    ----------
+    direction : optuna.study.StudyDirection or str
+        Optimization direction.
+
+    Returns
+    -------
+    str
+        ``"maximize"`` or ``"minimize"``.
+    """
+    if isinstance(direction, optuna.study.StudyDirection):
+        return (
+            "maximize"
+            if direction == optuna.study.StudyDirection.MAXIMIZE
+            else "minimize"
+        )
+    return "maximize" if str(direction).strip().lower() == "maximize" else "minimize"
+
+
+def _resolve_metric_direction(
+    metric_col: str,
+    study: Optional[optuna.Study] = None,
+    metric_cols: Optional[List[str]] = None,
+    directions: Optional[List[str]] = None,
+) -> str:
+    """
+    Resolve the optimization direction (``"minimize"`` or ``"maximize"``) for a metric column.
+
+    Parameters
+    ----------
+    metric_col : str
+        Column name in the study DataFrame.
+    study : optuna.Study, optional
+        Optuna study whose ``directions`` serve as a primary source of truth.
+    metric_cols : list of str, optional
+        Ordered list of resolved target metric columns aligned with ``directions``
+        or ``study.directions``.
+    directions : list of str, optional
+        Explicit per-metric direction strings.
+
+    Returns
+    -------
+    str
+        ``"maximize"`` or ``"minimize"``.
+    """
+    norm_dirs: Optional[List[str]] = None
+    if directions is not None and len(directions) > 0:
+        norm_dirs = [_normalize_direction(d) for d in directions]
+    elif study is not None and len(study.directions) > 0:
+        norm_dirs = [_normalize_direction(d) for d in study.directions]
+
+    if norm_dirs is not None:
+        if metric_col == "value":
+            return norm_dirs[0]
+        if metric_col.startswith("objective_"):
+            try:
+                idx = int(metric_col.split("_", 1)[1])
+                if 0 <= idx < len(norm_dirs):
+                    return norm_dirs[idx]
+            except ValueError:
+                pass
+        if metric_cols is not None and metric_col in metric_cols:
+            idx = metric_cols.index(metric_col)
+            if idx < len(norm_dirs):
+                return norm_dirs[idx]
+        if len(norm_dirs) == 1:
+            return norm_dirs[0]
+
+    clean_name = metric_col.replace("attr_test_", "").replace("attr_", "").lower()
+    for kw in _MAXIMIZE_METRIC_KEYWORDS:
+        if kw in clean_name:
+            return "maximize"
+    return "minimize"
+
+
+def plot_latent_elbow_static(
+    df: pd.DataFrame,
+    output_dir: str,
+    direction: str = "minimize",
+    metric_label: Optional[str] = None,
+) -> Optional[str]:
+    """
+    Plot Latent Space Dimension vs. objective elbow curve.
+
+    Parameters
+    ----------
+    df : pandas.DataFrame
+        Study DataFrame produced by :func:`study_to_dataframe`.
+    output_dir : str
+        Directory where ``latent_elbow.png`` is written.
+    direction : str, optional
+        Optimization direction (``"minimize"`` or ``"maximize"``).
+        Default is ``"minimize"``.
+    metric_label : str, optional
+        Display label for the Y-axis. Defaults to ``"Validation Loss"`` for
+        minimization or ``"Objective Value"`` for maximization.
+
+    Returns
+    -------
+    str or None
+        Path to the saved PNG file, or ``None`` if required columns are absent.
+    """
     if "param_latent_dim" not in df.columns:
         return None
 
     y_col = "value" if "value" in df.columns else ("attr_val_loss" if "attr_val_loss" in df.columns else None)
     if y_col is None:
         return None
+
+    is_max = _normalize_direction(direction) == "maximize"
 
     plt.figure(figsize=(8, 5.5))
     x = df["param_latent_dim"].values
@@ -126,14 +239,23 @@ def plot_latent_elbow_static(df: pd.DataFrame, output_dir: str) -> Optional[str]
 
     # Best and mean curve per latent dimension
     unique_lds = sorted(df["param_latent_dim"].unique())
-    min_vals = [df[df["param_latent_dim"] == ld][y_col].min() for ld in unique_lds]
+    best_vals = [
+        df[df["param_latent_dim"] == ld][y_col].max()
+        if is_max
+        else df[df["param_latent_dim"] == ld][y_col].min()
+        for ld in unique_lds
+    ]
     mean_vals = [df[df["param_latent_dim"] == ld][y_col].mean() for ld in unique_lds]
 
-    plt.plot(unique_lds, min_vals, "r-o", linewidth=2.2, label="Best (Minimum Loss)", zorder=5)
-    plt.plot(unique_lds, mean_vals, "b--s", linewidth=1.5, alpha=0.7, label="Mean Loss", zorder=4)
+    best_lbl = "Best (Maximum)" if is_max else "Best (Minimum Loss)"
+    mean_lbl = "Mean" if is_max else "Mean Loss"
+    y_label = metric_label or ("Objective Value" if is_max else "Validation Loss")
+
+    plt.plot(unique_lds, best_vals, "r-o", linewidth=2.2, label=best_lbl, zorder=5)
+    plt.plot(unique_lds, mean_vals, "b--s", linewidth=1.5, alpha=0.7, label=mean_lbl, zorder=4)
 
     plt.xlabel("Latent Space Dimension (CV Bottleneck)", fontsize=12)
-    plt.ylabel("Validation Loss", fontsize=12)
+    plt.ylabel(y_label, fontsize=12)
     plt.title("Latent Bottleneck Dimension vs. Representation Fidelity", fontsize=13, fontweight="bold")
     plt.grid(True, linestyle=":", alpha=0.6)
     plt.legend(frameon=True, fontsize=10)
@@ -146,12 +268,40 @@ def plot_latent_elbow_static(df: pd.DataFrame, output_dir: str) -> Optional[str]
     return path
 
 
-def plot_1d_trends_static(df: pd.DataFrame, param_names: List[str], metric_name: str, output_dir: str) -> List[str]:
-    """Generates 1D trend curves for each hyperparameter against the target metric."""
+def plot_1d_trends_static(
+    df: pd.DataFrame,
+    param_names: List[str],
+    metric_name: str,
+    output_dir: str,
+    direction: str = "minimize",
+) -> List[str]:
+    """
+    Generate 1D trend curves for each hyperparameter against the target metric.
+
+    Parameters
+    ----------
+    df : pandas.DataFrame
+        Study DataFrame.
+    param_names : list of str
+        Hyperparameter names (without ``param_`` prefix).
+    metric_name : str
+        Column name of the metric in ``df``.
+    output_dir : str
+        Directory where PNG plots are saved.
+    direction : str, optional
+        Optimization direction (``"minimize"`` or ``"maximize"``).
+        Default is ``"minimize"``.
+
+    Returns
+    -------
+    list of str
+        Paths to generated PNG files.
+    """
     paths = []
     if metric_name not in df.columns or len(df) == 0:
         return paths
 
+    is_max = _normalize_direction(direction) == "maximize"
     clean_metric_name = metric_name.replace("attr_test_", "").replace("attr_", "")
     for p in param_names:
         p_col = f"param_{p}"
@@ -166,8 +316,14 @@ def plot_1d_trends_static(df: pd.DataFrame, param_names: List[str], metric_name:
         if pd.api.types.is_numeric_dtype(x):
             unique_x = sorted(x.unique())
             if len(unique_x) > 1:
-                min_y = [df[df[p_col] == ux][metric_name].min() for ux in unique_x]
-                plt.plot(unique_x, min_y, "r--", alpha=0.8, linewidth=1.8, label="Best Curve")
+                best_y = [
+                    df[df[p_col] == ux][metric_name].max()
+                    if is_max
+                    else df[df[p_col] == ux][metric_name].min()
+                    for ux in unique_x
+                ]
+                best_label = "Best Curve (Max)" if is_max else "Best Curve (Min)"
+                plt.plot(unique_x, best_y, "r--", alpha=0.8, linewidth=1.8, label=best_label)
             plt.scatter(x, y, color="darkorange", alpha=0.8, s=50, edgecolors="k", zorder=4, label="Trials")
             if min(unique_x) > 0 and max(unique_x) / (min(unique_x) + 1e-12) > 50:
                 plt.xscale("log")
@@ -189,12 +345,42 @@ def plot_1d_trends_static(df: pd.DataFrame, param_names: List[str], metric_name:
     return paths
 
 
-def plot_2d_heatmaps_static(df: pd.DataFrame, param_names: List[str], metric_name: str, output_dir: str) -> List[str]:
-    """Generates 2D heatmap matrices for all pairs of discrete hyperparameters."""
+def plot_2d_heatmaps_static(
+    df: pd.DataFrame,
+    param_names: List[str],
+    metric_name: str,
+    output_dir: str,
+    direction: str = "minimize",
+) -> List[str]:
+    """
+    Generate 2D heatmap matrices for all pairs of discrete hyperparameters.
+
+    Parameters
+    ----------
+    df : pandas.DataFrame
+        Study DataFrame.
+    param_names : list of str
+        Hyperparameter names (without ``param_`` prefix).
+    metric_name : str
+        Column name of the metric in ``df``.
+    output_dir : str
+        Directory where PNG plots are saved.
+    direction : str, optional
+        Optimization direction (``"minimize"`` or ``"maximize"``).
+        Default is ``"minimize"``.
+
+    Returns
+    -------
+    list of str
+        Paths to generated PNG files.
+    """
     paths = []
     if metric_name not in df.columns or len(param_names) < 2 or len(df) == 0:
         return paths
 
+    is_max = _normalize_direction(direction) == "maximize"
+    aggfunc = "max" if is_max else "min"
+    cmap = "viridis" if is_max else "viridis_r"
     clean_metric_name = metric_name.replace("attr_test_", "").replace("attr_", "")
     for i in range(len(param_names)):
         for j in range(i + 1, len(param_names)):
@@ -206,12 +392,12 @@ def plot_2d_heatmaps_static(df: pd.DataFrame, param_names: List[str], metric_nam
                 continue
 
             try:
-                pivot = df.pivot_table(index=p1_col, columns=p2_col, values=metric_name, aggfunc="min")
+                pivot = df.pivot_table(index=p1_col, columns=p2_col, values=metric_name, aggfunc=aggfunc)
                 if pivot.shape[0] < 2 or pivot.shape[1] < 2:
                     continue
 
                 plt.figure(figsize=(8, 6))
-                im = plt.imshow(pivot.values, cmap="viridis_r", aspect="auto", origin="lower")
+                im = plt.imshow(pivot.values, cmap=cmap, aspect="auto", origin="lower")
                 plt.colorbar(im, label=clean_metric_name)
 
                 plt.xticks(range(len(pivot.columns)), pivot.columns, fontsize=10)
@@ -226,7 +412,12 @@ def plot_2d_heatmaps_static(df: pd.DataFrame, param_names: List[str], metric_nam
                     for col_idx in range(pivot.shape[1]):
                         val = pivot.values[row_idx, col_idx]
                         if not np.isnan(val):
-                            plt.text(col_idx, row_idx, f"{val:.4g}", ha="center", va="center", color="white" if val > pivot_mean else "black", fontsize=9, fontweight="bold")
+                            text_color = (
+                                ("black" if val > pivot_mean else "white")
+                                if is_max
+                                else ("white" if val > pivot_mean else "black")
+                            )
+                            plt.text(col_idx, row_idx, f"{val:.4g}", ha="center", va="center", color=text_color, fontsize=9, fontweight="bold")
 
                 plt.tight_layout()
                 out_name = f"heatmap_{p1}_vs_{p2}_{clean_metric_name}.png"
@@ -367,7 +558,8 @@ def export_study_csv_and_markdown(study: optuna.Study, df: pd.DataFrame, output_
 def export_study_visualizations(
     study: optuna.Study,
     output_dir: str,
-    metrics: Optional[Union[str, List[str]]] = None
+    metrics: Optional[Union[str, List[str]]] = None,
+    directions: Optional[List[str]] = None,
 ) -> List[str]:
     """
     Generates static publication-quality PNG plots, CSV tables, and Markdown reports.
@@ -380,6 +572,9 @@ def export_study_visualizations(
         Directory to save generated files.
     metrics : str or list of str, optional
         Metrics to plot.
+    directions : list of str, optional
+        Optimization directions (``"minimize"`` or ``"maximize"``) corresponding
+        to ``metrics``. Falls back to ``study.directions`` when omitted.
 
     Returns
     -------
@@ -403,26 +598,44 @@ def export_study_visualizations(
     target_metric_cols = _resolve_metric_columns(df, metrics)
     primary_metric = target_metric_cols[0] if target_metric_cols else ("value" if "value" in df.columns else None)
 
+    metrics_list = [metrics] if isinstance(metrics, str) else (list(metrics) if metrics is not None else None)
+
     # 2. Latent Bottleneck Elbow curve (if latent dimension parameter is swept)
-    elbow_path = plot_latent_elbow_static(df, output_dir)
+    elbow_col = "value" if "value" in df.columns else ("attr_val_loss" if "attr_val_loss" in df.columns else None)
+    elbow_dir = (
+        _resolve_metric_direction(
+            elbow_col, study=study, metric_cols=target_metric_cols, directions=directions
+        )
+        if elbow_col is not None
+        else "minimize"
+    )
+    elbow_label = metrics_list[0] if (metrics_list and len(metrics_list) >= 1) else None
+    elbow_path = plot_latent_elbow_static(
+        df, output_dir, direction=elbow_dir, metric_label=elbow_label
+    )
     if elbow_path:
         generated_files.append(elbow_path)
 
     # 3. Pareto front plot for multi-objective studies
-    metrics_list = [metrics] if isinstance(metrics, str) else (list(metrics) if metrics is not None else None)
     pareto_path = plot_pareto_front_static(study, df, output_dir, metrics=metrics_list)
     if pareto_path:
         generated_files.append(pareto_path)
 
     # 4. 1D Trends ONLY for explicitly specified metric(s)
     for m in target_metric_cols:
-        trend_paths = plot_1d_trends_static(df, param_names, m, output_dir)
+        m_dir = _resolve_metric_direction(
+            m, study=study, metric_cols=target_metric_cols, directions=directions
+        )
+        trend_paths = plot_1d_trends_static(df, param_names, m, output_dir, direction=m_dir)
         generated_files.extend(trend_paths)
 
     # 5. 2D Heatmaps ONLY for explicitly specified metric(s)
     if len(param_names) >= 2:
         for m in target_metric_cols:
-            heatmap_paths = plot_2d_heatmaps_static(df, param_names, m, output_dir)
+            m_dir = _resolve_metric_direction(
+                m, study=study, metric_cols=target_metric_cols, directions=directions
+            )
+            heatmap_paths = plot_2d_heatmaps_static(df, param_names, m, output_dir, direction=m_dir)
             generated_files.extend(heatmap_paths)
 
     # 6. Multi-series interaction plots ONLY for primary explicit metric

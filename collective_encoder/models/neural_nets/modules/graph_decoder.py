@@ -241,14 +241,6 @@ class BondGraphDecoder(nn.Module):
         self.final_norm = build_norm_layer(norm_type, hidden_dim, dtype=dtype)
         self.act = build_activation(activation)
 
-        if self.use_atom_id_embedding:
-            self.atom_id_embed = nn.Embedding(
-                template_data.x.size(0), hidden_dim, dtype=dtype
-            )
-            nn.init.normal_(self.atom_id_embed.weight, mean=0.0, std=0.02)
-        else:
-            self.atom_id_embed = None
-
         # Always store template graph buffers for end-to-end dynamic encoding
         self.register_buffer(
             'template_x', template_data.x.clone().detach().to(dtype)
@@ -265,7 +257,18 @@ class BondGraphDecoder(nn.Module):
             and species_label_indices is not None
             and len(species_templates) > 1
         )
-        if self.use_atom_id_embedding and species_templates and species_label_indices:
+
+        # Instantiate only the active atom-ID embedding table(s) to avoid
+        # unused parameters in DDP (find_unused_parameters=False).
+        if self.use_atom_id_embedding and not self.is_multispecies:
+            self.atom_id_embed = nn.Embedding(
+                template_data.x.size(0), hidden_dim, dtype=dtype
+            )
+            nn.init.normal_(self.atom_id_embed.weight, mean=0.0, std=0.02)
+        else:
+            self.atom_id_embed = None
+
+        if self.use_atom_id_embedding and self.is_multispecies:
             self.species_atom_id_embeds = nn.ModuleDict()
         else:
             self.species_atom_id_embeds = None

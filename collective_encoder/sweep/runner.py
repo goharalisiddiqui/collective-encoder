@@ -175,6 +175,16 @@ class OptunaStudyRunner:
                 self.directions = [direction] if isinstance(direction, str) else list(direction)
             else:
                 self.directions = [infer_metric_direction(m) for m in self.metrics]
+        elif isinstance(self.directions, str):
+            self.directions = [self.directions]
+        else:
+            self.directions = list(self.directions)
+
+        if len(self.directions) != len(self.metrics):
+            raise ValueError(
+                f"Length of 'directions' ({len(self.directions)}) must match "
+                f"length of 'metrics' ({len(self.metrics)})."
+            )
 
         # Base train config
         base_train_config_path = self.config.get("base_train_config", None)
@@ -195,9 +205,28 @@ class OptunaStudyRunner:
         self.search_space = SearchSpace(space_dict)
 
         # Sampler & Pruner
-        mode = self.config.get("mode", "").lower()
-        sampler_setting = "grid" if mode == "grid" else self.config.get("sampler", "grid" if self.search_space.is_grid_compatible() else "tpe")
-        pruner_setting = "none" if (mode == "grid" or sampler_setting == "grid") else self.config.get("pruner", "none")
+        raw_mode = self.config.get("mode", None)
+        mode = str(raw_mode).strip().lower() if raw_mode is not None else ""
+        raw_sampler = self.config.get("sampler", None)
+        explicit_sampler = (
+            str(raw_sampler).strip().lower()
+            if raw_sampler is not None and str(raw_sampler).strip() != ""
+            else None
+        )
+        if mode == "grid":
+            sampler_setting = "grid"
+        elif explicit_sampler is not None:
+            sampler_setting = explicit_sampler
+        elif not mode and self.search_space.is_grid_compatible():
+            sampler_setting = "grid"
+        else:
+            sampler_setting = "tpe"
+
+        raw_pruner = self.config.get("pruner", None)
+        if mode == "grid" or sampler_setting in ("grid", "gridsampler"):
+            pruner_setting = "none"
+        else:
+            pruner_setting = raw_pruner if raw_pruner is not None else "none"
 
         self.sampler = _build_sampler(
             sampler_setting,
@@ -344,6 +373,7 @@ class OptunaStudyRunner:
             study=study,
             output_dir=plots_output_dir,
             metrics=self.config.get("metrics", "val_loss"),
+            directions=self.directions,
         )
 
         return study

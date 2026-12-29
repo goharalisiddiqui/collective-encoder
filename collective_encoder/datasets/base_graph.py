@@ -75,9 +75,12 @@ class BaseGraphDataset(BaseDataset, Dataset, ABC):
         inspects the first graph sample to cache node/edge counts and feature
         dimensions, and logs summary dataset metadata.
         """
+        self._n_graphs = len(self.structures)
         if self.precompute_graphs:
             self.log_msg("Precomputing graph representations for all structures...")
             self._precompute_graphs()
+            if self.structures:
+                self.structures = self.structures[:1]
         # Log dataset info
         sample = self.get(0)
         self._num_nodes = sample.x.shape[0]
@@ -91,6 +94,9 @@ class BaseGraphDataset(BaseDataset, Dataset, ABC):
         self.log_msg(f"Edge feature size: {self.num_edge_features}")
 
     def __len__(self):
+        n_graphs = getattr(self, "_n_graphs", None)
+        if n_graphs is not None:
+            return int(n_graphs)
         return len(self.structures)
 
     @abstractmethod
@@ -342,7 +348,17 @@ class BaseGraphDataset(BaseDataset, Dataset, ABC):
             data = self.get(idx)
             node_feats = self._tensor_to_numpy(data.x)
             edge_feats = self._tensor_to_numpy(data.edge_attr)
-            return np.hstack([node_feats.mean(axis=0), edge_feats.mean(axis=0)])
+            node_mean = (
+                node_feats.mean(axis=0)
+                if node_feats.shape[0] > 0
+                else np.zeros((node_feats.shape[1],), dtype=np.float64)
+            )
+            edge_mean = (
+                edge_feats.mean(axis=0)
+                if edge_feats.shape[0] > 0
+                else np.zeros((edge_feats.shape[1],), dtype=np.float64)
+            )
+            return np.hstack([node_mean, edge_mean])
 
         if self.precompute_graphs and self.parallel and n_total >= 8:
             n_workers = min(8, os.cpu_count() or 1, n_total)

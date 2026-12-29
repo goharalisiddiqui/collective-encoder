@@ -273,12 +273,14 @@ class MetatomicModelAE(torch.nn.Module):
     can be normalized and encoded directly into latent means.
     """
 
-    def __init__(self,
-                encoder: torch.nn.Module,
-                normIn: bool = False,
-                dmean: Optional[torch.Tensor] = None,
-                drange: Optional[torch.Tensor] = None,
-                ):
+    def __init__(
+        self,
+        encoder: torch.nn.Module,
+        normIn: bool = False,
+        dmean: Optional[torch.Tensor] = None,
+        drange: Optional[torch.Tensor] = None,
+        latent_dim: Optional[int] = None,
+    ):
         """
         Initialize the Metatomic autoencoder inference wrapper.
 
@@ -296,13 +298,51 @@ class MetatomicModelAE(torch.nn.Module):
         drange : torch.Tensor, optional
             Feature scale tensor registered as the ``Range`` buffer. Defaults to
             ``torch.ones(1)`` when ``None``.
+        latent_dim : int, optional
+            Number of collective variables output by this wrapper. When
+            ``None``, inferred from ``encoder.layers[-1]`` if available.
         """
         super().__init__()
         self.encoder = encoder
+        if latent_dim is not None:
+            self.latent_dim: Optional[int] = int(latent_dim)
+        elif (
+            hasattr(encoder, "layers")
+            and isinstance(encoder.layers, (list, tuple))
+            and len(encoder.layers) > 0
+        ):
+            self.latent_dim = int(encoder.layers[-1])
+        elif getattr(encoder, "latent_dim", None) is not None:
+            self.latent_dim = int(getattr(encoder, "latent_dim"))
+        else:
+            self.latent_dim = None
 
-        self.register_buffer('normIn', torch.tensor(normIn, dtype=torch.bool))
-        self.register_buffer('Mean', dmean if dmean is not None else torch.zeros(1))
-        self.register_buffer('Range', drange if drange is not None else torch.ones(1))
+        enc_dtype: Optional[torch.dtype] = None
+        for param in encoder.parameters():
+            if param.is_floating_point():
+                enc_dtype = param.dtype
+                break
+
+        mean_buf = (
+            dmean.detach().clone()
+            if isinstance(dmean, torch.Tensor)
+            else torch.zeros(1, dtype=enc_dtype or torch.get_default_dtype())
+        )
+        range_buf = (
+            drange.detach().clone()
+            if isinstance(drange, torch.Tensor)
+            else torch.ones(1, dtype=enc_dtype or torch.get_default_dtype())
+        )
+        if enc_dtype is not None:
+            mean_buf = mean_buf.to(dtype=enc_dtype)
+            range_buf = range_buf.to(dtype=enc_dtype)
+
+        norm_flag = (
+            bool(normIn.item()) if isinstance(normIn, torch.Tensor) else bool(normIn)
+        )
+        self.register_buffer("normIn", torch.tensor(norm_flag, dtype=torch.bool))
+        self.register_buffer("Mean", mean_buf)
+        self.register_buffer("Range", range_buf)
 
     def normalize(self, x: torch.Tensor):
         """
@@ -338,6 +378,10 @@ class MetatomicModelAE(torch.nn.Module):
         torch.Tensor
             Latent mean tensor produced by ``self.encoder``.
         """
+        if x.dim() > 2:
+            x = x.reshape(x.size(0), -1)
+        if x.dtype != self.Mean.dtype:
+            x = x.to(dtype=self.Mean.dtype)
         x = self.normalize(x)
         out = self.encoder(x)
         if isinstance(out, tuple):

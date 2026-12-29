@@ -183,7 +183,7 @@ class DisentanglementDCIMetric(BaseDisentanglementMetric):
                     entropy_k = -np.sum(p_nz * np.log(p_nz)) / log_D
                     C_k[k] = max(0.0, 1.0 - entropy_k)
                 else:
-                    C_k[k] = 1.0
+                    C_k[k] = 0.0
                 per_factor_completeness[factor_names[k]].append(C_k[k])
 
             C_overall = float(np.mean(C_k))

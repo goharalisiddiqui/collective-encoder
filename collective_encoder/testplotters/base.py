@@ -143,7 +143,9 @@ class BaseTestPlotter(BasePlotter, ABC):
         Convert and buffer a batch of data in a Python list for O(N) concatenation.
 
         Stores per-batch converted NumPy arrays inside ``self._collected_buffers``
-        and defers concatenation along axis 0 until :meth:`finish`.
+        and defers concatenation along axis 0 until :meth:`finish`. Skips ``None``
+        inputs so encoder-only models (where ``pred=None``) finalize cleanly to
+        ``None``.
 
         Parameters
         ----------
@@ -153,12 +155,16 @@ class BaseTestPlotter(BasePlotter, ABC):
         name : str
             Identifier suffix for the target collection buffer.
         """
+        if data is None:
+            return
         if not hasattr(self, "_collected_buffers"):
             self._collected_buffers = {}
 
         if isinstance(data, dict):
             buf = self._collected_buffers.setdefault(name, {})
             for k, v in data.items():
+                if v is None:
+                    continue
                 buf.setdefault(k, []).append(self._convert_data(v))
         else:
             buf = self._collected_buffers.setdefault(name, [])

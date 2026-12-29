@@ -67,13 +67,14 @@ class CENetBase(CEModelBase, pl.LightningModule, ABC):
         }
 
     def __setattr__(self, name: str, value: Any) -> None:
-        if (
-            name == "losses"
-            and isinstance(value, dict)
-            and not isinstance(value, torch.nn.ModuleDict)
-            and all(isinstance(v, torch.nn.Module) for v in value.values())
-        ):
-            value = torch.nn.ModuleDict(value)
+        if name == "losses":
+            if isinstance(value, dict) and not isinstance(value, torch.nn.ModuleDict):
+                if all(isinstance(v, torch.nn.Module) for v in value.values()):
+                    value = torch.nn.ModuleDict(value)
+                elif "_modules" in self.__dict__:
+                    self._modules.pop("losses", None)
+            elif not isinstance(value, torch.nn.Module) and "_modules" in self.__dict__:
+                self._modules.pop("losses", None)
         super().__setattr__(name, value)
 
     # ------------------------------------------------------------------
@@ -100,10 +101,11 @@ class CENetBase(CEModelBase, pl.LightningModule, ABC):
                 seen.add(id(param))
                 params.append(param)
         for loss in self.losses.values():
-            for param in loss.parameters():
-                if id(param) not in seen:
-                    seen.add(id(param))
-                    params.append(param)
+            if isinstance(loss, torch.nn.Module):
+                for param in loss.parameters():
+                    if id(param) not in seen:
+                        seen.add(id(param))
+                        params.append(param)
         return params
 
     def _get_param_groups(self):
@@ -122,8 +124,9 @@ class CENetBase(CEModelBase, pl.LightningModule, ABC):
         """
         no_decay_ids = set()
         for loss in self.losses.values():
-            for param in loss.parameters():
-                no_decay_ids.add(id(param))
+            if isinstance(loss, torch.nn.Module):
+                for param in loss.parameters():
+                    no_decay_ids.add(id(param))
 
         for module in self.modules():
             mod_name = type(module).__name__

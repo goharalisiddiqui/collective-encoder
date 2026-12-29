@@ -50,10 +50,11 @@ class CELossLatent(CELossBase):
         tuple
             (latent_loss, empty_dict).
         """
-        loss_latent = torch.tensor(0.0, device=latent.device)
         if latent.size(0) > 1:
             batch_dist = torch.norm(latent[1:] - latent[:-1], dim=1)
             loss_latent = torch.mean(batch_dist)
-        if latent.size(0) > 2:
-            loss_latent = loss_latent + torch.var(batch_dist)
+            if latent.size(0) > 2:
+                loss_latent = loss_latent + torch.var(batch_dist)
+        else:
+            loss_latent = latent.sum() * 0.0
         return loss_latent, {}

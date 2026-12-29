@@ -193,6 +193,14 @@ class FastICAModule(nn.Module):
             K = V[:, : self.latent_dim] / scale.unsqueeze(0)
             X_white = torch.matmul(X_c, K)
         else:
+            if self.latent_dim < self.input_dim:
+                _log.warning(
+                    "FastICAModule(whiten=False) with latent_dim=%d < input_dim=%d "
+                    "truncates input features to the first %d columns.",
+                    self.latent_dim,
+                    self.input_dim,
+                    self.latent_dim,
+                )
             K = torch.eye(self.input_dim, self.latent_dim, device=X_float.device, dtype=buf_dtype)
             X_white = X_c[:, : self.latent_dim]
 

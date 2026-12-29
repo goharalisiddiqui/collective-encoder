@@ -79,9 +79,7 @@ class DistanceValueLabeler(MDALabeler):
 
         dists = []
         for atoms in self.dist_atoms:
-            box = atoms.dimensions
-            if box is not None and np.all(box[:3] == 0):
-                box = None
+            box = self._get_valid_pbc_box(atoms.universe, use_pbc=True)
             dist = distance_array(
                 atoms[0].position.reshape(1, 3),
                 atoms[1].position.reshape(1, 3),

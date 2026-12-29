@@ -626,6 +626,18 @@ class BasePlotter(CEModule, ABC):
         """
         x_arr = np.asarray(x_data)
         y_arr = np.asarray(y_data)
+        if x_arr.ndim == 2 and x_arr.shape[1] == 1:
+            x_arr = x_arr.squeeze(1)
+        if y_arr.ndim == 2 and y_arr.shape[1] == 1:
+            y_arr = y_arr.squeeze(1)
+        if x_err is not None:
+            x_err_arr = np.asarray(x_err)
+            if x_err_arr.ndim == 2 and x_err_arr.shape[1] == 1:
+                x_err = x_err_arr.squeeze(1)
+        if y_err is not None:
+            y_err_arr = np.asarray(y_err)
+            if y_err_arr.ndim == 2 and y_err_arr.shape[1] == 1:
+                y_err = y_err_arr.squeeze(1)
         if x_arr.ndim > 1 and x_arr.shape == y_arr.shape:
             n_samples = x_arr.shape[0]
             n_feats = int(np.prod(x_arr.shape[1:]))
@@ -816,7 +828,24 @@ class BasePlotter(CEModule, ABC):
                 if group_key not in vals:
                     self.log_exception(f"Group label '{group_key}' not found in collected data. Available labels: {list(vals.keys())}. Skipping this plot.")
                     continue
-                group_arr = np.asarray(vals[group_key]).reshape(-1)
+                raw_group = np.asarray(vals[group_key])
+                n_samples = np.asarray(x_data).shape[0]
+                if raw_group.ndim == 2 and raw_group.shape[1] == 1:
+                    group_arr = raw_group.squeeze(1)
+                elif raw_group.ndim == 1:
+                    group_arr = raw_group
+                elif raw_group.shape[0] == n_samples:
+                    self.log_warn(
+                        f"Group label '{group_key}' has shape {raw_group.shape}; "
+                        "using first column for grouping."
+                    )
+                    group_arr = raw_group[:, 0]
+                else:
+                    self.log_exception(
+                        f"Group label '{group_key}' with shape {raw_group.shape} "
+                        f"does not match sample count {n_samples}. Skipping this plot."
+                    )
+                    continue
 
             fname = plot.get('xlabel', x_label) + "_" + plot.get('ylabel', y_label)
             if 'sparse_steps' in plot:
@@ -1000,21 +1029,47 @@ class BasePlotter(CEModule, ABC):
             self.raise_error("x and y must have the same number of samples")
         n_x, n_y = x.shape[1], y.shape[1]
 
-        combined = np.hstack([x, y])
-        if correlation_type == 'spearman':
-            res = spearmanr(combined, axis=0)  # (n_x + n_y, n_x + n_y) or scalar
-            stat = res.statistic if hasattr(res, 'statistic') else res[0]
-            if np.ndim(stat) == 0:
-                r = float(stat)
-                full_corr = np.array([[1.0, r], [r, 1.0]])
+        if correlation_type not in ('spearman', 'pearson'):
+            self.raise_error(
+                f"Unsupported correlation type: {correlation_type}. Use 'spearman' or 'pearson'."
+            )
+
+        x_arr = np.asarray(x, dtype=float)
+        y_arr = np.asarray(y, dtype=float)
+        if np.all(np.isfinite(x_arr)) and np.all(np.isfinite(y_arr)):
+            combined = np.hstack([x_arr, y_arr])
+            if correlation_type == 'spearman':
+                res = spearmanr(combined, axis=0)  # (n_x + n_y, n_x + n_y) or scalar
+                stat = res.statistic if hasattr(res, 'statistic') else res[0]
+                if np.ndim(stat) == 0:
+                    r = float(stat)
+                    full_corr = np.array([[1.0, r], [r, 1.0]])
+                else:
+                    full_corr = np.atleast_2d(stat)
             else:
-                full_corr = np.atleast_2d(stat)
-        elif correlation_type == 'pearson':
-            full_corr = np.corrcoef(combined, rowvar=False)  # (n_x + n_y, n_x + n_y)
-            full_corr = np.atleast_2d(full_corr)
+                full_corr = np.corrcoef(combined, rowvar=False)  # (n_x + n_y, n_x + n_y)
+                full_corr = np.atleast_2d(full_corr)
+            corr_matrix = full_corr[:n_x, n_x:]  # (n_x, n_y) cross-correlation block
         else:
-            self.raise_error(f"Unsupported correlation type: {correlation_type}. Use 'spearman' or 'pearson'.")
-        corr_matrix = full_corr[:n_x, n_x:]  # (n_x, n_y) cross-correlation block
+            # Pairwise finite correlation so NaN-padded heterogeneous labels do not poison all entries
+            corr_matrix = np.full((n_x, n_y), np.nan, dtype=float)
+            for i in range(n_x):
+                xi = x_arr[:, i]
+                for j in range(n_y):
+                    yj = y_arr[:, j]
+                    mask = np.isfinite(xi) & np.isfinite(yj)
+                    if int(np.sum(mask)) < 2:
+                        continue
+                    xv = xi[mask]
+                    yv = yj[mask]
+                    if np.std(xv) == 0.0 or np.std(yv) == 0.0:
+                        continue
+                    if correlation_type == 'spearman':
+                        res = spearmanr(xv, yv)
+                        val = res.statistic if hasattr(res, 'statistic') else res[0]
+                        corr_matrix[i, j] = float(val)
+                    else:
+                        corr_matrix[i, j] = float(np.corrcoef(xv, yv)[0, 1])
 
         if x_labels is None:
             x_labels = [str(i) for i in range(n_x)]
@@ -1032,9 +1087,12 @@ class BasePlotter(CEModule, ABC):
 
         for i in range(n_x):
             for j in range(n_y):
-                ax.text(j, i, f"{corr_matrix[i, j]:.2f}",
+                val = corr_matrix[i, j]
+                label_txt = f"{val:.2f}" if np.isfinite(val) else "nan"
+                txt_color = 'white' if (np.isfinite(val) and abs(val) > 0.7) else 'black'
+                ax.text(j, i, label_txt,
                         ha='center', va='center', fontsize=8,
-                        color='white' if abs(corr_matrix[i, j]) > 0.7 else 'black')
+                        color=txt_color)
         plt.tight_layout()
         return fig, ax, corr_matrix
 
@@ -1102,8 +1160,11 @@ class BasePlotter(CEModule, ABC):
                 y_labels=resolved_y_labels,
                 correlation_type=corr.get('type', 'spearman')
             )
-            self.after_correlation_matrix(corr, corr_matrix, fig, axes)
-            corr_name = corr.get('name', f"correlation_{corr['x']}_{corr['y']}")
+            corr_cfg = dict(corr)
+            self.after_correlation_matrix(corr_cfg, corr_matrix, fig, axes)
+            corr_name = corr_cfg.get('name', f"correlation_{corr_cfg['x']}_{corr_cfg['y']}")
+            if tag := corr_cfg.get('tag', False):
+                corr_name = f"{corr_name}_{tag}"
             self.log_image(fig, corr_name)
             plt.close(fig)
 

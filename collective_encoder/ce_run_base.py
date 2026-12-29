@@ -470,7 +470,10 @@ def load_datamodule(config, metargs):
                 and ds.precompute_graphs_dir
                 and not os.path.isdir(ds.precompute_graphs_dir)
             ):
-                candidate = os.path.join(dmod_dir, os.path.basename(ds.precompute_graphs_dir))
+                candidate = os.path.join(
+                    dmod_dir,
+                    os.path.basename(os.path.normpath(ds.precompute_graphs_dir)),
+                )
                 if os.path.isdir(candidate):
                     _log.info(
                         f"Rebasing {split_attr}.precompute_graphs_dir from "
@@ -552,7 +555,9 @@ def load_model(config, metargs, dm):
             _log.warning("network_args/model_args will be ignored when loading a model.")
 
         ckpt_path = os.path.join(load_path, "checkpoints")
-        potential_ckpts = [a for a in os.listdir(ckpt_path) if a.endswith(".ckpt")]
+        potential_ckpts = sorted(
+            a for a in os.listdir(ckpt_path) if a.endswith(".ckpt")
+        )
         if len(potential_ckpts) == 0:
             raise FileNotFoundError(f"No checkpoint found in {ckpt_path}")
         for name in ['best', 'saved', 'last']:
@@ -602,11 +607,12 @@ def load_model(config, metargs, dm):
         explicit_keys = config.get('_explicit_config_keys', None)
         explicit_set = set(explicit_keys) if explicit_keys is not None else None
         for key in _load_override_keys:
-            if (
-                key in config
-                and config[key] is not None
-                and (explicit_set is None or key in explicit_set)
-            ):
+            if key not in config:
+                continue
+            if explicit_set is not None:
+                if key in explicit_set:
+                    nn_args_saved[key] = config[key]
+            elif config[key] is not None:
                 nn_args_saved[key] = config[key]
         nn_args = nn_cls.extract_args_from_datamodule(dm, nn_args_saved)
         model = nn_cls.load_from_checkpoint(nn_ckpt, args=nn_args, **metargs)

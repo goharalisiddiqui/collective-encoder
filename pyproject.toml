@@ -73,6 +73,7 @@ sweeps = [
 all = ["collective-encoder[metatomic,dev,sweeps]"]
 
 [project.scripts]
+collective-encoder = "collective_encoder.cli:main"
 collective-encoder-train = "collective_encoder.cli:main_train"
 collective-encoder-prepare = "collective_encoder.cli:main_prepare_dmod"
 collective-encoder-test = "collective_encoder.cli:main_test"

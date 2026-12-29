@@ -690,15 +690,28 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
 
     def predict_dataloader(self):
         """
-        Return the prediction DataLoader yielding all prediction samples in one batch.
+        Return the prediction DataLoader over ``self.predict_data``.
+
+        Uses ``self.predict_batch_size`` when positive, falling back to the
+        full prediction split length.
 
         Returns
         -------
         torch.utils.data.DataLoader
             Non-shuffled DataLoader over ``self.predict_data``.
+
+        Raises
+        ------
+        ValueError
+            If prediction data is ``None`` or empty.
         """
+        if self.predict_data is None or len(self.predict_data) == 0:
+            raise ValueError("Predict data is not available")
+        bs = int(getattr(self, "predict_batch_size", 0) or 0)
+        if bs <= 0:
+            bs = len(self.predict_data)
         return self.get_dataloader(
-            self.predict_data, len(self.predict_data), shuffle=False, drop_last=False
+            self.predict_data, bs, shuffle=False, drop_last=False
         )
 
     def full_dataloader(self):

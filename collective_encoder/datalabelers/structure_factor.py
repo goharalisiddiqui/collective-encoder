@@ -117,7 +117,7 @@ class StaticStructureFactorLabeler(MDALabeler):
         # Vectorized Debye formula computation for all q values
         # q_arr shape: (K, 1), dists shape: (1, M) -> QR shape: (K, M)
         QR = self.q_arr[:, None] * dists[None, :]
-        sinc_QR = np.where(QR > 1e-7, np.sin(QR) / QR, 1.0)
+        sinc_QR = np.sinc(QR / np.pi)
 
         # S(q) = 1 + (2 / N) * sum_{j < k} sin(q * r_{jk}) / (q * r_{jk})
         S_q = 1.0 + (2.0 / float(n_atoms)) * np.sum(sinc_QR, axis=1)

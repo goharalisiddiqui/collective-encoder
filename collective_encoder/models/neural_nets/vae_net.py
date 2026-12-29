@@ -43,8 +43,7 @@ class VAE(AEBase):
         args = AEBase.extract_args_from_datamodule(datamodule, args)
         if args.get("use_bond_deviation_loss", False) or args.get("use_steric_loss", False):
             args['atomic_numbers'] = datamodule.get_atns()
-            if args.get("use_bond_deviation_loss", False):
-                args['bond_indices'] = datamodule.get_bond_indices()
+            args['bond_indices'] = datamodule.get_bond_indices()
         return args
 
     def __init__(self,
@@ -163,11 +162,17 @@ class VAE(AEBase):
         return "mu_latent", "logvar_latent"
 
     def get_metatomic_model(self):
+        norm_in = (
+            bool(self.normIn.item())
+            if isinstance(self.normIn, torch.Tensor)
+            else bool(self.normIn)
+        )
         model = MetatomicModelVAE(
             encoder=self.encoder_net,
-            normIn=self.normIn,
-            dmean=self.Mean,
-            drange=self.Range,
+            normIn=norm_in,
+            dmean=self.Mean.detach().clone(),
+            drange=self.Range.detach().clone(),
+            latent_dim=self.latent_dim,
         )
         return model
 
@@ -203,85 +208,134 @@ class sVAE(VAE):
 # ------------------------------------------------------------------
 
 try:
-    from metatomic.torch import ModelOutput
-
-    class MetatomicModelVAE(torch.nn.Module):
-        """Lightweight inference wrapper exposing a VAE encoder for Metatomic.
-
-        Wraps a variational encoder module together with persistent input
-        normalization buffers (``normIn``, ``Mean``, and ``Range``) and outputs
-        the posterior latent mean tensor.
-        """
-
-        def __init__(self,
-                    encoder: torch.nn.Module,
-                    normIn: bool = False,
-                    dmean: Optional[torch.Tensor] = None,
-                    drange: Optional[torch.Tensor] = None,
-                    ):
-            """
-            Initialize the Metatomic VAE inference wrapper.
-
-            Parameters
-            ----------
-            encoder : torch.nn.Module
-                Variational encoder returning a ``(mean, logvar)`` tuple.
-            normIn : bool, optional
-                Whether to normalize inputs before encoding, by default
-                ``False``.
-            dmean : torch.Tensor, optional
-                Feature mean tensor registered as the ``Mean`` buffer. Defaults
-                to ``torch.zeros(1)`` when ``None``.
-            drange : torch.Tensor, optional
-                Feature scale tensor registered as the ``Range`` buffer.
-                Defaults to ``torch.ones(1)`` when ``None``.
-            """
-            super().__init__()
-            self.encoder = encoder
-
-            self.register_buffer('normIn', torch.tensor(normIn, dtype=torch.bool))
-            self.register_buffer('Mean', dmean if dmean is not None else torch.zeros(1))
-            self.register_buffer('Range', drange if drange is not None else torch.ones(1))
-
-        def get_metatomic_outputs(self):
-            """
-            Return the Metatomic output specification dictionary.
-
-            Returns
-            -------
-            dict of str to ModelOutput
-                Mapping defining the ``"features"`` per-structure output.
-            """
-            return {"features": ModelOutput(quantity="", unit="none", per_atom=False),}
-
-        def forward(
-            self,
-            x: torch.Tensor
-        ) -> torch.Tensor:
-            """
-            Optionally normalize the input and return the encoded latent mean.
-
-            Parameters
-            ----------
-            x : torch.Tensor
-                Input feature tensor with batch dimension first.
-
-            Returns
-            -------
-            torch.Tensor
-                Posterior latent mean tensor produced by ``self.encoder``.
-            """
-
-            if self.normIn:
-                # TorchScript-compatible broadcasting
-                # Reshape Mean and Range to match x dimensions for broadcasting
-                mean_expanded = self.Mean.view(1, -1).expand_as(x)
-                range_expanded = self.Range.view(1, -1).expand_as(x)
-
-                x = (x - mean_expanded) / range_expanded
-            latent = self.encoder(x)
-            mean, logvar = latent
-            return mean
-
+    from metatomic.torch import ModelOutput as _MetatomicModelOutput
 except ImportError:
-    pass
+    _MetatomicModelOutput = None
+
+
+class MetatomicModelVAE(torch.nn.Module):
+    """Lightweight inference wrapper exposing a VAE encoder for Metatomic.
+
+    Wraps a variational encoder module together with persistent input
+    normalization buffers (``normIn``, ``Mean``, and ``Range``) and outputs
+    the posterior latent mean tensor.
+    """
+
+    def __init__(
+        self,
+        encoder: torch.nn.Module,
+        normIn: bool = False,
+        dmean: Optional[torch.Tensor] = None,
+        drange: Optional[torch.Tensor] = None,
+        latent_dim: Optional[int] = None,
+    ):
+        """
+        Initialize the Metatomic VAE inference wrapper.
+
+        Parameters
+        ----------
+        encoder : torch.nn.Module
+            Variational encoder returning a ``(mean, logvar)`` tuple.
+        normIn : bool, optional
+            Whether to normalize inputs before encoding, by default ``False``.
+        dmean : torch.Tensor, optional
+            Feature mean tensor registered as the ``Mean`` buffer. Defaults
+            to ``torch.zeros(1)`` when ``None``.
+        drange : torch.Tensor, optional
+            Feature scale tensor registered as the ``Range`` buffer.
+            Defaults to ``torch.ones(1)`` when ``None``.
+        latent_dim : int, optional
+            Number of collective variables output by this wrapper. When
+            ``None``, inferred from ``encoder.layers[-1]`` if available.
+        """
+        super().__init__()
+        self.encoder = encoder
+        if latent_dim is not None:
+            self.latent_dim: Optional[int] = int(latent_dim)
+        elif (
+            hasattr(encoder, "layers")
+            and isinstance(encoder.layers, (list, tuple))
+            and len(encoder.layers) > 0
+        ):
+            self.latent_dim = int(encoder.layers[-1])
+        elif getattr(encoder, "latent_dim", None) is not None:
+            self.latent_dim = int(getattr(encoder, "latent_dim"))
+        else:
+            self.latent_dim = None
+
+        enc_dtype: Optional[torch.dtype] = None
+        for param in encoder.parameters():
+            if param.is_floating_point():
+                enc_dtype = param.dtype
+                break
+
+        mean_buf = (
+            dmean.detach().clone()
+            if isinstance(dmean, torch.Tensor)
+            else torch.zeros(1, dtype=enc_dtype or torch.get_default_dtype())
+        )
+        range_buf = (
+            drange.detach().clone()
+            if isinstance(drange, torch.Tensor)
+            else torch.ones(1, dtype=enc_dtype or torch.get_default_dtype())
+        )
+        if enc_dtype is not None:
+            mean_buf = mean_buf.to(dtype=enc_dtype)
+            range_buf = range_buf.to(dtype=enc_dtype)
+
+        norm_flag = (
+            bool(normIn.item()) if isinstance(normIn, torch.Tensor) else bool(normIn)
+        )
+        self.register_buffer("normIn", torch.tensor(norm_flag, dtype=torch.bool))
+        self.register_buffer("Mean", mean_buf)
+        self.register_buffer("Range", range_buf)
+
+    @torch.jit.unused
+    def get_metatomic_outputs(self):
+        """
+        Return the Metatomic output specification dictionary.
+
+        Returns
+        -------
+        dict of str to ModelOutput
+            Mapping defining the ``"features"`` per-structure output.
+
+        Raises
+        ------
+        ImportError
+            If ``metatomic.torch`` is not installed.
+        """
+        if _MetatomicModelOutput is None:
+            raise ImportError(
+                "metatomic.torch is required for get_metatomic_outputs()."
+            )
+        return {
+            "features": _MetatomicModelOutput(quantity="", unit="none", per_atom=False)
+        }
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """
+        Optionally normalize the input and return the encoded latent mean.
+
+        Parameters
+        ----------
+        x : torch.Tensor
+            Input feature tensor with batch dimension first (2-D or 3-D+).
+
+        Returns
+        -------
+        torch.Tensor
+            Posterior latent mean tensor produced by ``self.encoder``.
+        """
+        if x.dim() > 2:
+            x = x.reshape(x.size(0), -1)
+        if x.dtype != self.Mean.dtype:
+            x = x.to(dtype=self.Mean.dtype)
+        if self.normIn:
+            # TorchScript-compatible broadcasting
+            mean_expanded = self.Mean.view(1, -1).expand_as(x)
+            range_expanded = self.Range.view(1, -1).expand_as(x)
+            x = (x - mean_expanded) / range_expanded
+        latent = self.encoder(x)
+        mean, logvar = latent
+        return mean

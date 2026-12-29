@@ -14,8 +14,8 @@ executor: "local"
 slurm_header_file: null
 slurm_poll_interval: 10
 
-mode: "grid"
-sampler: "grid"
+mode: null
+sampler: null
 sampler_args: {}
 pruner: "none"
 pruner_args: {}

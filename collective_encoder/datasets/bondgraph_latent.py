@@ -56,7 +56,8 @@ class BondGraphLatentDataset(BondGraphDataset):
         dataset_args: Dict[str, Union[float, int, str]] = None,
         **kwargs,
     ):
-        resolved_args = args if args is not None else dataset_args
+        resolved_args = dict(args if args is not None else (dataset_args or {}))
+        resolved_args.setdefault("precompute_graphs", False)
         super().__init__(
             structures=structures,
             labels=labels,
@@ -92,7 +93,7 @@ class BondGraphLatentDataset(BondGraphDataset):
                 z = self.encoder.get_latent(batched)
                 if isinstance(z, tuple):
                     z = z[0]
-                encoded.append(z.flatten())
+                encoded.append(z.flatten().to(dtype=self.dtype))
         self.encoded = encoded
         self.log_msg("Encoding complete.")
         self.encoder = None  # Free up memory
@@ -109,7 +110,7 @@ class BondGraphLatentDataset(BondGraphDataset):
     def __len__(self):
         if hasattr(self, "encoded"):
             return len(self.encoded)
-        return len(self.structures)
+        return super().__len__()
 
     def __getitem__(self, index: int):
         if not hasattr(self, "encoded"):

@@ -6,15 +6,15 @@
 
 ## Overview
 
-Collective Encoder is an open-source toolkit designed to accelerate research in molecular simulation, data-driven physics, and surrogate modeling. By abstracting over various autoencoder architectures (VAE/AE/DVAE/EDVAE, etc.) and data types (GROMACS XTC, MD17, COLVAR, KMC, XYZ), it enables researchers to rapidly prototype and train models, explore latent spaces, and deploy metatomic-compatible surrogates for further simulations or enhanced sampling.
+Collective Encoder is an open-source toolkit designed to accelerate research in molecular simulation, data-driven physics, and surrogate modeling. By abstracting over various autoencoder and classical dimensionality-reduction architectures (`AE`, `sAE`, `VAE`, `sVAE`, `DVAE`, `sDVAE`, `EDVAE`, `BGE`, `BGE_V2`, `DeepTICA`, `VDeepTICA`, `PCA`, `ICA`, `TICA`) and data formats (GROMACS `XTC`/`TRR`/`DCD`, `MD17`, PLUMED `COLVAR`), it enables researchers to rapidly prototype and train models, explore latent spaces, and deploy metatomic-compatible surrogates for further simulations or enhanced sampling.
 
 ## Features
 
 - 🔧 **Configurable via YAML:** All experiments are driven by a simple, readable config file—change architectures, datasets, and training parameters with ease.
-- 🧬 **Multiple Model Architectures:** Plug-and-play architectures such as VAE, AE, DVAE, EDVAE, GMVAE, VAEGAN, and BGE.
-- 🧑‍🔬 **Supports Major Molecular Data Formats:** Includes loaders for GROMACS trajectories, MD17, COLVAR, KMC, and XYZ—add more with minimal code.
+- 🧬 **Multiple Model Architectures:** Plug-and-play neural (`AE`, `sAE`, `VAE`, `sVAE`, `DVAE`, `sDVAE`, `EDVAE`, `BGE`, `BGE_V2`, `DeepTICA`, `VDeepTICA`) and analytical (`PCA`, `ICA`, `TICA`) models.
+- 🧑‍🔬 **Supports Major Molecular Data Formats:** Includes loaders for GROMACS trajectories (`COMPRESSED_TRAJECTORY` / `XTC`), `MD17`, and PLUMED `COLVAR`—add more with minimal code via the plugin registry.
 - ⚡ **PyTorch Lightning Integration:** Lightning modules ensure reproducibility, effective training management, and compatibility with modern tools (e.g., Weights & Biases).
-- 🏁 **SLURM/HPC Friendly:** Scripts and debug modes make it painless to run jobs in cluster environments.
+- 🏁 **SLURM/HPC Friendly:** Scripts, Optuna sweeps (`collective-encoder sweep` / `collective-encoder-sweep`), and debug modes make it painless to run jobs in cluster environments.
 - 📈 **Automatic Checkpointing & Logging:** Includes built-in logging, early stopping, and model versioning.
 - 📤 **Metatomic Model Export:** Export trained models for subsequent use in production or workflows using the metatomic format.
 
@@ -22,7 +22,7 @@ Collective Encoder is an open-source toolkit designed to accelerate research in 
 
 ### Prerequisites
 
-- Python 3.10
+- Python >= 3.12 (< 3.14)
 - [PyTorch Lightning](https://pytorch-lightning.readthedocs.io/)
 - (Optional) [Weights & Biases](https://wandb.ai/)
 
@@ -64,7 +64,7 @@ collective-encoder/
 │   ├── loggers/                       # Custom PyTorch Lightning loggers (CSVPlotLogger)
 │   ├── losses/                        # Loss functions and KLD schedulers for training
 │   ├── metrics/                       # Evaluation metrics for validation and testing
-│   ├── models/                        # Deep learning (AE, VAE, DVAE, EDVAE, BGE) and classical (PCA, ICA, TICA) models
+│   ├── models/                        # Deep learning (AE, VAE, DVAE, EDVAE, BGE, DeepTICA) and classical (PCA, ICA, TICA) models
 │   ├── testplotters/                  # Post-training evaluation, latent space visualization, and disentanglement metrics
 │   ├── mtomic/                        # Metatomic wrapper/export utilities
 │   ├── configs/                       # Default and debug YAML configuration templates
@@ -73,7 +73,7 @@ collective-encoder/
 │   ├── prepare_dmod.py                # Script to prepare and serialize datamodules
 │   ├── tester.py                      # Script for model evaluation and testing
 │   ├── utils.py                       # Common helper utilities
-│   └── cli.py                         # Command-line interface for train, prepare, test, and optuna
+│   └── cli.py                         # Command-line interface for train, prepare, test, and sweep
 ├── examples/                          # Example systems with configs and SLURM scripts
 └── README.md
 ```

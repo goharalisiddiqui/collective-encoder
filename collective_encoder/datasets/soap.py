@@ -96,7 +96,9 @@ class SOAPDataset(Dataset, BaseDataset):
             }
         )
         self.at_types = structures[0].get_atomic_numbers()
-        self.included_types = list(set(self.at_types) - set(self.excluded_types))
+        self.included_types = sorted(
+            set(int(t) for t in self.at_types) - set(self.excluded_types)
+        )
 
         self.selected_keys = mts.Labels(
             # These represent the degree of the spherical harmonics
@@ -285,20 +287,26 @@ try:
             selected_atoms: Optional[Labels],
         ) -> torch.Tensor:
 
+            device = systems[0].positions.device
             if selected_atoms is None:
                 warnings.warn(
-                    "No selected_atoms provided to MetatomicSoapPowerSpectrumDataset, "
+                    "No selected_atoms provided to MetatomicSOAPDataset, "
                     "using predefined selected_atoms which can be incorrect."
                 )
                 selected_cores: mts.Labels = mts.Labels(
-                    "atom", torch.tensor(self.selected_atoms).reshape(-1, 1)
+                    "atom",
+                    torch.tensor(
+                        self.selected_atoms, dtype=torch.int32, device=device
+                    ).reshape(-1, 1),
                 )
             else:
                 selected_cores: mts.Labels = selected_atoms
 
+            selected_keys = self.selected_keys.to(device)
+
             # computes the spherical expansion
             spex = self.spex(
-                systems, selected_samples=selected_cores, selected_keys=self.selected_keys
+                systems, selected_samples=selected_cores, selected_keys=selected_keys
             )
 
             # then manipulate the tensormap to remove some of the sparsity
@@ -314,13 +322,17 @@ try:
                 selected_atom_indices = selected_atom_indices[:, 1]
             selected_atom_indices = selected_atom_indices.flatten()
             selected_atom_indices_list: List[int] = selected_atom_indices.to(torch.int64).tolist()
+            included_types = self.included_types.to(device=device, dtype=torch.int32)
             for atom in selected_atom_indices_list:
                 desc_block = []
                 sel_map = mts.slice(
                                 spex,
                                 axis="samples",
                                 selection=mts.Labels(
-                                    "atom", torch.tensor([atom]).reshape(-1, 1)
+                                    "atom",
+                                    torch.tensor(
+                                        [atom], dtype=torch.int32, device=device
+                                    ).reshape(-1, 1),
                                 ),
                             )
                 sel_map = mts.slice(
@@ -328,7 +340,7 @@ try:
                                 axis="properties",
                                 selection=mts.Labels(
                                     "neighbor_type",
-                                    self.included_types,
+                                    included_types,
                                 ),
                             )
                 for block in sel_map.blocks():

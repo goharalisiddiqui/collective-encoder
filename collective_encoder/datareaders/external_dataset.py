@@ -722,6 +722,7 @@ class ExternalDatasetReaderBase(TrajectoryReaderBase, ABC):
 
         trajs, labels = (), ()
         self.last_split_frame_positions: List[np.ndarray] = []
+        self.last_split_segment_ids: List[np.ndarray] = []
         for seq_idx, raw_seq in enumerate(
             tqdm(
                 indices,
@@ -741,6 +742,7 @@ class ExternalDatasetReaderBase(TrajectoryReaderBase, ABC):
                 trajs += ([],)
                 labels += (collate_frame_label_dicts([], self.label_list),)
                 self.last_split_frame_positions.append(np.zeros((0,), dtype=int))
+                self.last_split_segment_ids.append(np.zeros((0,), dtype=int))
                 continue
 
             # Resolve all (mol_idx, local_frame_idx) pairs for this split up front
@@ -748,6 +750,7 @@ class ExternalDatasetReaderBase(TrajectoryReaderBase, ABC):
             resolved_samples_log: List[Tuple[str, int, List[int]]] = []
             mol_positions: Dict[int, List[int]] = {}
             mol_local_indices: Dict[int, List[int]] = {}
+            slot_mol_ids: List[int] = []
             global_pos = 0
 
             mol_valid_counts = [
@@ -789,6 +792,7 @@ class ExternalDatasetReaderBase(TrajectoryReaderBase, ABC):
                 for f_idx in expanded_local:
                     pos_list.append(global_pos)
                     idx_list.append(int(f_idx))
+                    slot_mol_ids.append(mol_idx)
                     global_pos += 1
 
             n_total = global_pos
@@ -831,8 +835,13 @@ class ExternalDatasetReaderBase(TrajectoryReaderBase, ABC):
                         split_traj_slots[dst_pos] = struct
                         split_label_slots[dst_pos] = lbl
 
+            surviving_slots = (
+                [idx for idx, s in enumerate(split_traj_slots) if s is not None]
+                if split_failed
+                else list(range(n_total))
+            )
             split_traj: List[ase.Atoms] = (
-                [s for s in split_traj_slots if s is not None]
+                [split_traj_slots[idx] for idx in surviving_slots]  # type: ignore[misc]
                 if split_failed
                 else split_traj_slots  # type: ignore[assignment]
             )
@@ -845,7 +854,7 @@ class ExternalDatasetReaderBase(TrajectoryReaderBase, ABC):
                 }
             else:
                 split_label = (
-                    [lbl for lbl in split_label_slots if lbl is not None]
+                    [split_label_slots[idx] for idx in surviving_slots]
                     if split_failed
                     else split_label_slots
                 )
@@ -866,7 +875,10 @@ class ExternalDatasetReaderBase(TrajectoryReaderBase, ABC):
                 idx=seq_idx,
             )
 
-            split_positions = np.arange(len(split_traj), dtype=int)
+            split_positions = np.asarray(surviving_slots, dtype=int)
+            split_segments = np.asarray(
+                [slot_mol_ids[idx] for idx in surviving_slots], dtype=int
+            )
             for processor in self.processors:
                 if (
                     hasattr(processor, "should_apply_to_split")
@@ -878,10 +890,14 @@ class ExternalDatasetReaderBase(TrajectoryReaderBase, ABC):
                 )
                 mask = getattr(processor, "last_mask", None)
                 if mask is not None and len(mask) == len(split_positions):
-                    split_positions = split_positions[np.asarray(mask, dtype=bool)]
+                    mask_bool = np.asarray(mask, dtype=bool)
+                    split_positions = split_positions[mask_bool]
+                    split_segments = split_segments[mask_bool]
                 elif len(split_traj) != len(split_positions):
                     split_positions = np.arange(len(split_traj), dtype=int)
+                    split_segments = np.zeros(len(split_traj), dtype=int)
             self.last_split_frame_positions.append(split_positions)
+            self.last_split_segment_ids.append(split_segments)
 
             if isinstance(split_label, list) and (
                 len(split_label) == 0 or isinstance(split_label[0], dict)

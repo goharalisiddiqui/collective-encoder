@@ -878,14 +878,23 @@ class CEModelBase(nn.Module, CEModule, ABC):
         self.log_msg(f"Saved checkpoint to: {checkpoint_path}")
 
     @classmethod
-    def load_from_checkpoint(cls, checkpoint_path: str, args: dict = None, **kwargs) -> "CEModelBase":
+    def load_from_checkpoint(
+        cls,
+        checkpoint_path: str,
+        args: Optional[dict] = None,
+        map_location: Any = None,
+        strict: bool = False,
+        **kwargs,
+    ) -> "CEModelBase":
         """
         Load a model instance and its weights from a checkpoint file.
 
         Reads saved hyperparameters from the checkpoint, optionally overrides
-        them with ``args``, instantiates ``cls``, strips any leading
-        ``"model."`` key prefix from the state dictionary, and loads weights
-        with ``strict=False``.
+        them with ``args``, instantiates ``cls``, invokes
+        ``model.on_load_checkpoint(ckpt)`` when available, strips any leading
+        ``"model."`` key prefix from the state dictionary, loads weights, and
+        moves the model to ``map_location`` when specified as a device or
+        device string.
 
         Parameters
         ----------
@@ -894,6 +903,14 @@ class CEModelBase(nn.Module, CEModule, ABC):
         args : dict, optional
             Dictionary of model arguments to merge over the checkpoint's saved
             arguments before instantiation.
+        map_location : torch.device or str or dict or callable, optional
+            Target device or remapping specification passed to
+            :func:`torch.load` (defaults to ``"cpu"`` when ``None``). When a
+            :class:`torch.device` or ``str`` is provided, the loaded model is
+            also moved to that device.
+        strict : bool, default=False
+            Whether to strictly enforce that keys in ``state_dict`` match the
+            keys returned by ``model.state_dict()``.
         **kwargs
             Additional runtime keyword arguments forwarded to the model
             constructor.
@@ -903,13 +920,33 @@ class CEModelBase(nn.Module, CEModule, ABC):
         CEModelBase
             Initialized model instance populated with checkpoint weights.
         """
-        ckpt = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
-        saved_args = ckpt.get("hyper_parameters", {}).get("args", {})
+        ckpt = torch.load(
+            checkpoint_path,
+            map_location=map_location or "cpu",
+            weights_only=False,
+        )
+        hparams = ckpt.get("hyper_parameters") if isinstance(ckpt, dict) else None
+        raw_saved_args = hparams.get("args") if isinstance(hparams, dict) else None
+        saved_args = dict(raw_saved_args or {})
         if args is not None:
             saved_args.update(args)
         model = cls(args=saved_args, **kwargs)
-        state_dict = ckpt.get("state_dict", ckpt)
+        if (
+            isinstance(ckpt, dict)
+            and hasattr(model, "on_load_checkpoint")
+            and callable(model.on_load_checkpoint)
+        ):
+            model.on_load_checkpoint(ckpt)
+        state_dict = ckpt.get("state_dict", ckpt) if isinstance(ckpt, dict) else ckpt
         # Strip potential lightning module prefix
         state_dict = {k.removeprefix("model."): v for k, v in state_dict.items()}
-        model.load_state_dict(state_dict, strict=False)
+        incompatible = model.load_state_dict(state_dict, strict=strict)
+        if incompatible.missing_keys or incompatible.unexpected_keys:
+            model.log_warn(
+                f"Checkpoint '{checkpoint_path}' loaded with key mismatches "
+                f"(strict={strict}): missing_keys={incompatible.missing_keys}, "
+                f"unexpected_keys={incompatible.unexpected_keys}"
+            )
+        if isinstance(map_location, (torch.device, str)):
+            model.to(map_location)
         return model

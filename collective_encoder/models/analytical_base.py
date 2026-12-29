@@ -175,7 +175,7 @@ class CEAnalyticalModelBase(CEModelBase, ABC):
 
             batches = []
             for batch in loader:
-                data, _ = self._batch_split(batch)
+                data, _, _ = self._unpack_batch(batch)
                 batches.append(
                     data.detach().cpu()
                     if isinstance(data, torch.Tensor)

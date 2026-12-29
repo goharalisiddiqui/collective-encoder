@@ -22,9 +22,12 @@ class MetatomicCV(torch.nn.Module):
     model : torch.nn.Module
         The trained collective variable model (e.g., the encoder).
     """
-    def __init__(self,
-                 dataprocessor: torch.nn.Module,
-                 model: torch.nn.Module):
+    def __init__(
+        self,
+        dataprocessor: torch.nn.Module,
+        model: torch.nn.Module,
+        num_outputs: Optional[int] = None,
+    ):
         """
         Initialize the Metatomic collective variable wrapper.
 
@@ -38,13 +41,19 @@ class MetatomicCV(torch.nn.Module):
             objects into the tensor representation expected by ``model``.
         model : torch.nn.Module
             Trained collective variable model (e.g., encoder) to evaluate.
+        num_outputs : int, optional
+            Explicit number of CV outputs for 0-atom PLUMED probes. When
+            omitted, inferred from ``model.latent_dim`` or
+            ``model.num_outputs`` (falling back to ``2``).
         """
         super().__init__()
         self.dataprocessor = dataprocessor
         self.model = model.eval()
         if hasattr(model, 'metaD'):
             self.model.metaD = True
-        inferred_outputs = getattr(model, 'latent_dim', None)
+        inferred_outputs = num_outputs
+        if inferred_outputs is None:
+            inferred_outputs = getattr(model, 'latent_dim', None)
         if inferred_outputs is None:
             inferred_outputs = getattr(model, 'num_outputs', None)
         self.num_outputs = int(inferred_outputs) if inferred_outputs is not None else 2
@@ -110,7 +119,7 @@ class MetatomicCV(torch.nn.Module):
             dtype = systems[0].positions.dtype if len(systems) > 0 else torch.float64
             block = TensorBlock(
                 torch.ones((0, self.num_outputs), dtype=dtype, device=dev) * 42.0,
-                samples=Labels("structure", torch.zeros((0, 1), dtype=torch.int32, device=dev)),
+                samples=Labels("system", torch.zeros((0, 1), dtype=torch.int32, device=dev)),
                 components=[],
                 properties=Labels("cv", torch.arange(self.num_outputs, dtype=torch.int32, device=dev).reshape(self.num_outputs, 1)),
             )

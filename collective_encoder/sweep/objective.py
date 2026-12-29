@@ -383,6 +383,9 @@ class OptunaObjective:
 
         orig_stdout = sys.stdout
         orig_stderr = sys.stderr
+        root_logger = logging.getLogger()
+        orig_handlers = list(root_logger.handlers)
+        orig_level = root_logger.level
         try:
             config, metargs = crb.prepare_from_config(
                 merged_config,
@@ -411,6 +414,24 @@ class OptunaObjective:
             _log.error(f"Trial {trial.number} failed locally with error: {e}", exc_info=True)
             raise e
         finally:
+            cur_handlers = list(root_logger.handlers)
+            for h in cur_handlers:
+                if h not in orig_handlers:
+                    try:
+                        root_logger.removeHandler(h)
+                    except Exception:
+                        pass
+                    try:
+                        h.flush()
+                    except Exception:
+                        pass
+                    try:
+                        h.close()
+                    except Exception:
+                        pass
+            root_logger.handlers = list(orig_handlers)
+            root_logger.setLevel(orig_level)
+
             cur_stdout = sys.stdout
             cur_stderr = sys.stderr
             sys.stdout = orig_stdout

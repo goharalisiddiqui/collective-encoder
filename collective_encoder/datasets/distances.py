@@ -223,7 +223,7 @@ try:
             return torch.inf
 
         def get_length_unit(self):
-            return "nanometer"
+            return "angstrom"
 
         def forward(
             self,

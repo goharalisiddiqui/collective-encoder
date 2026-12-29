@@ -106,7 +106,7 @@ class BaseDisentanglementMetric(BaseTestPlotter):
         return np.random.default_rng(seed)
 
     def collection_list(self) -> List[str]:
-        return ["data", "labels", "latent", "meta"]
+        return ["labels", "latent", "meta"]
 
     def plot(self, data, latent, pred, labels, meta) -> None:
         """

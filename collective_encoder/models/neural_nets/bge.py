@@ -151,17 +151,14 @@ class BondGraphEncoderDecoder(CENetBase):
             'uncertainty_weighting': bool(self.uncertainty_weighting),
             'log_var_clamp': uw_args.get('log_var_clamp', (-6.0, 6.0)),
         }, **kwargs)
-        # Re-register losses after encdec_loss so legacy checkpoint parameter
-        # name 'encdec_loss.log_vars' remains primary in named_parameters().
-        if "losses" in self._modules:
-            del self._modules["losses"]
-        if self.uncertainty_weighting:
-            self.encdec_loss = encdec_loss
         self.losses = nn.ModuleDict({
             'encdec': encdec_loss,
         })
         if self.loss_latent_weight > 0.0:
             self.losses['latent'] = CELossLatent({}, **kwargs)
+        self.register_load_state_dict_pre_hook(
+            self._migrate_legacy_encdec_loss_state_dict
+        )
 
         self._init_automorphism_aligner()
 
@@ -173,6 +170,38 @@ class BondGraphEncoderDecoder(CENetBase):
         self.test_metrics['mae'] = CEMetricMAEDict(
             {'keys': self.out_labels}, **kwargs
         )
+
+    @property
+    def encdec_loss(self) -> CELossMSEDict:
+        """Return the primary dictionary reconstruction loss module."""
+        return self.losses["encdec"]
+
+    @staticmethod
+    def _migrate_legacy_encdec_loss_state_dict(
+        module: nn.Module,
+        state_dict: Dict[str, Any],
+        prefix: str,
+        local_metadata: Dict[str, Any],
+        strict: bool,
+        missing_keys: List[str],
+        unexpected_keys: List[str],
+        error_msgs: List[str],
+    ) -> None:
+        """Migrate legacy ``encdec_loss.*`` checkpoint keys to ``losses.encdec.*``.
+
+        Ensures strict checkpoint loading (e.g. ``Trainer.fit(ckpt_path=...)``)
+        works seamlessly on pre-v2 checkpoints storing ``encdec_loss.*``,
+        v2 checkpoints containing both ``encdec_loss.*`` and ``losses.encdec.*``,
+        and v3+ checkpoints storing only ``losses.encdec.*``.
+        """
+        legacy_prefix = f"{prefix}encdec_loss."
+        target_prefix = f"{prefix}losses.encdec."
+        legacy_keys = [k for k in list(state_dict.keys()) if k.startswith(legacy_prefix)]
+        for old_k in legacy_keys:
+            val = state_dict.pop(old_k)
+            new_k = target_prefix + old_k[len(legacy_prefix):]
+            if new_k not in state_dict:
+                state_dict[new_k] = val
 
     def get_norm_len(self):
         return self.encoder_args['node_feat'] + self.encoder_args['edge_feat']
@@ -627,10 +656,19 @@ class BondGraphEncoderDecoder(CENetBase):
                 and extra_k.startswith("y_")
                 and isinstance(batch[extra_k], torch.Tensor)
             ):
-                res[extra_k] = batch[extra_k].view(num_graphs, -1)
+                extra_t = batch[extra_k]
+                if (
+                    num_graphs > 0
+                    and extra_t.numel() > 0
+                    and extra_t.numel() % num_graphs == 0
+                ):
+                    val = extra_t.view(num_graphs, -1)
+                else:
+                    val = extra_t
+                res[extra_k] = val
                 short_k = extra_k[2:]
                 if short_k not in res:
-                    res[short_k] = res[extra_k]
+                    res[short_k] = val
 
         if sids is not None and "species_id" not in res:
             res["species_id"] = sids.view(num_graphs, -1)

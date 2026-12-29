@@ -184,6 +184,38 @@ def run_training_experiment(
         torch.set_default_dtype(prev_default_dtype)
 
 
+def _has_split_data(dm: Any, split_attr: str, size_attr: str) -> bool:
+    """
+    Determine whether ``dm`` has a non-empty dataset split for ``split_attr``.
+
+    Parameters
+    ----------
+    dm : Any
+        DataModule instance to inspect.
+    split_attr : str
+        Dataset attribute name (e.g., ``"val_data"`` or ``"test_data"``).
+    size_attr : str
+        Fallback integer split-size attribute name (e.g., ``"validation_size"``
+        or ``"test_size"``).
+
+    Returns
+    -------
+    bool
+        ``True`` if the split is present and non-empty (or if ``dm`` is a custom
+        DataModule stub without explicit split attributes); ``False`` otherwise.
+    """
+    if hasattr(dm, split_attr):
+        split = getattr(dm, split_attr)
+        if split is None:
+            return False
+        if hasattr(split, "__len__"):
+            return len(split) > 0
+        return True
+    if hasattr(dm, size_attr):
+        return int(getattr(dm, size_attr) or 0) > 0
+    return True
+
+
 def _run_training_experiment_with_precision(
     config: Dict[str, Any],
     metargs: Dict[str, Any],
@@ -261,6 +293,8 @@ def _run_training_experiment_with_precision(
     best_val_loss = float('inf')
     best_checkpoint_path = ""
     ema_callback: Optional[EMACallback] = None
+    has_val_data = _has_split_data(dm, "val_data", "validation_size")
+    has_test_data = _has_split_data(dm, "test_data", "test_size")
 
     ##################################
     # Training / Fitting the Model
@@ -273,6 +307,13 @@ def _run_training_experiment_with_precision(
             "precision": pl_precision,
             "accumulate_grad_batches": accumulate_grad_batches,
         }
+        if not has_val_data:
+            _log.warning(
+                "Validation split is empty; disabling validation loop, "
+                "val_loss EarlyStopping, and val_loss ModelCheckpoint monitoring."
+            )
+            trainargs["limit_val_batches"] = 0
+            trainargs["num_sanity_val_steps"] = 0
         if config.get('gradient_clip', False):
             gc_args = config.get('gradient_clip_args', None) or {}
             trainargs["gradient_clip_val"] = gc_args.get('val', 1.0)
@@ -298,8 +339,8 @@ def _run_training_experiment_with_precision(
         lr_monitor = LearningRateMonitor(logging_interval=lr_interval)
         callbacks.append(lr_monitor)
 
-        # Early stopping
-        if config.get('early_stopping', True):
+        # Early stopping (only when validation data is available)
+        if config.get('early_stopping', True) and has_val_data:
             es_args = config.get('early_stopping_args') or {}
             early_stop_callback = pl.callbacks.EarlyStopping(
                 monitor='val_loss',
@@ -312,20 +353,33 @@ def _run_training_experiment_with_precision(
 
         # Optuna pruning callback if trial is provided
         if trial is not None:
-            try:
-                from optuna.integration import PyTorchLightningPruningCallback
-                callbacks.append(PyTorchLightningPruningCallback(trial, monitor=pruning_monitor))
-            except Exception as e:
-                _log.warning(f"Could not attach PyTorchLightningPruningCallback: {e}")
+            if not has_val_data and pruning_monitor == 'val_loss':
+                _log.warning(
+                    "Skipping PyTorchLightningPruningCallback(monitor='val_loss') "
+                    "because validation split is empty."
+                )
+            else:
+                try:
+                    from optuna.integration import PyTorchLightningPruningCallback
+                    callbacks.append(PyTorchLightningPruningCallback(trial, monitor=pruning_monitor))
+                except Exception as e:
+                    _log.warning(f"Could not attach PyTorchLightningPruningCallback: {e}")
 
         model_name = config.get('network_type', config.get('model_type', 'model'))
-        checkpoint_callback = ModelCheckpoint(
-            monitor='val_loss',
-            dirpath=os.path.join(run_dir, 'checkpoints'),
-            filename=model_name + '-{epoch:02d}-{val_loss:.6f}',
-            save_top_k=1,
-            mode='min',
-        )
+        if has_val_data:
+            checkpoint_callback = ModelCheckpoint(
+                monitor='val_loss',
+                dirpath=os.path.join(run_dir, 'checkpoints'),
+                filename=model_name + '-{epoch:02d}-{val_loss:.6f}',
+                save_top_k=1,
+                mode='min',
+            )
+        else:
+            checkpoint_callback = ModelCheckpoint(
+                dirpath=os.path.join(run_dir, 'checkpoints'),
+                filename=model_name + '-{epoch:02d}',
+                save_last=True,
+            )
         callbacks.append(checkpoint_callback)
 
         # Exponential Moving Average callback (attached after ModelCheckpoint
@@ -356,7 +410,10 @@ def _run_training_experiment_with_precision(
             if nepochs == 0 and 'load_model' not in config and 'load_network' not in config:
                 _log.warning("Both nepochs and load_model are not set. Nothing to do.")
 
-            best_checkpoint_path = checkpoint_callback.best_model_path
+            best_checkpoint_path = (
+                checkpoint_callback.best_model_path
+                or getattr(checkpoint_callback, "last_model_path", "")
+            )
             if best_checkpoint_path != "" and os.path.exists(best_checkpoint_path):
                 shutil.copy(best_checkpoint_path, os.path.join(os.path.dirname(best_checkpoint_path), "best.ckpt"))
                 if checkpoint_callback.best_model_score is not None:
@@ -367,26 +424,34 @@ def _run_training_experiment_with_precision(
             ##################################
             # Testing the NN
             ##################################
-            if config.get('test_plotters', False) and isinstance(config['test_plotters'], list):
-                for tp in config['test_plotters']:
-                    if 'tester_type' in tp:
-                        model.add_test_plotter(tp['tester_type'], tp.get('tester_args', None))
-            elif config.get('test_plotter_type', False):
-                model.add_test_plotter(config['test_plotter_type'], config.get('test_plotter_args', None))
-
-            _log.info("Starting testing...")
-            if nepochs > 0 and best_checkpoint_path != "" and os.path.exists(best_checkpoint_path):
-                _log.info("Testing best checkpoint: %s", best_checkpoint_path)
-                test_out = trainer.test(
-                    model, datamodule=dm, ckpt_path="best", weights_only=False
-                )
+            if not has_test_data:
+                _log.warning("Test split is empty; skipping test evaluation.")
             else:
-                test_out = trainer.test(model, datamodule=dm)
-            if test_out and len(test_out) > 0:
-                test_results = dict(test_out[0])
-            plotter_metrics = model.get_test_plotter_metrics() if hasattr(model, "get_test_plotter_metrics") else {}
-            test_results.update(plotter_metrics)
-            _log.info(f"Testing completed. Test metrics: {list(test_results.keys())}")
+                if config.get('test_plotters', False) and isinstance(config['test_plotters'], list):
+                    for tp in config['test_plotters']:
+                        if 'tester_type' in tp:
+                            model.add_test_plotter(tp['tester_type'], tp.get('tester_args', None))
+                elif config.get('test_plotter_type', False):
+                    model.add_test_plotter(config['test_plotter_type'], config.get('test_plotter_args', None))
+
+                _log.info("Starting testing...")
+                if (
+                    nepochs > 0
+                    and has_val_data
+                    and checkpoint_callback.best_model_path != ""
+                    and os.path.exists(checkpoint_callback.best_model_path)
+                ):
+                    _log.info("Testing best checkpoint: %s", checkpoint_callback.best_model_path)
+                    test_out = trainer.test(
+                        model, datamodule=dm, ckpt_path="best", weights_only=False
+                    )
+                else:
+                    test_out = trainer.test(model, datamodule=dm)
+                if test_out and len(test_out) > 0:
+                    test_results = dict(test_out[0])
+                plotter_metrics = model.get_test_plotter_metrics() if hasattr(model, "get_test_plotter_metrics") else {}
+                test_results.update(plotter_metrics)
+                _log.info(f"Testing completed. Test metrics: {list(test_results.keys())}")
         finally:
             if wandb_loggers:
                 try:
@@ -417,20 +482,23 @@ def _run_training_experiment_with_precision(
         ##################################
         # Testing the Model
         ##################################
-        if config.get('test_plotters', False) and isinstance(config['test_plotters'], list):
-            for tp in config['test_plotters']:
-                if 'tester_type' in tp:
-                    model.add_test_plotter(tp['tester_type'], tp.get('tester_args', None))
-        elif config.get('test_plotter_type', False):
-            model.add_test_plotter(config['test_plotter_type'], config.get('test_plotter_args', None))
+        if not has_test_data:
+            _log.warning("Test split is empty; skipping analytical model test evaluation.")
+        else:
+            if config.get('test_plotters', False) and isinstance(config['test_plotters'], list):
+                for tp in config['test_plotters']:
+                    if 'tester_type' in tp:
+                        model.add_test_plotter(tp['tester_type'], tp.get('tester_args', None))
+            elif config.get('test_plotter_type', False):
+                model.add_test_plotter(config['test_plotter_type'], config.get('test_plotter_args', None))
 
-        _log.info("Starting testing...")
-        test_out = model.test(datamodule=dm)
-        if isinstance(test_out, dict):
-            test_results = dict(test_out)
-        plotter_metrics = model.get_test_plotter_metrics() if hasattr(model, "get_test_plotter_metrics") else {}
-        test_results.update(plotter_metrics)
-        _log.info(f"Testing completed. Test metrics: {list(test_results.keys())}")
+            _log.info("Starting testing...")
+            test_out = model.test(datamodule=dm)
+            if isinstance(test_out, dict):
+                test_results = dict(test_out)
+            plotter_metrics = model.get_test_plotter_metrics() if hasattr(model, "get_test_plotter_metrics") else {}
+            test_results.update(plotter_metrics)
+            _log.info(f"Testing completed. Test metrics: {list(test_results.keys())}")
 
     #####################################
     # Save metatomic model
@@ -465,7 +533,22 @@ def _run_training_experiment_with_precision(
 
         with ema_ctx:
             metamodel = model.get_metatomic_model()
-            metatomic_model = MetatomicCV(dataprocessor, metamodel)
+            inferred_num_outputs = getattr(metamodel, "latent_dim", None)
+            if inferred_num_outputs is None:
+                inferred_num_outputs = getattr(metamodel, "num_outputs", None)
+            if inferred_num_outputs is None:
+                inferred_num_outputs = getattr(model, "latent_dim", None)
+            if inferred_num_outputs is None:
+                inferred_num_outputs = getattr(model, "num_outputs", None)
+            if (
+                inferred_num_outputs is not None
+                and "num_outputs" in inspect.signature(MetatomicCV.__init__).parameters
+            ):
+                metatomic_model = MetatomicCV(
+                    dataprocessor, metamodel, num_outputs=int(inferred_num_outputs)
+                )
+            else:
+                metatomic_model = MetatomicCV(dataprocessor, metamodel)
             if model_dtype == torch.bfloat16:
                 metatomic_model = metatomic_model.to(dtype=export_dtype)
             meta_cfg = config.get('metatomic_metadata') or {}
