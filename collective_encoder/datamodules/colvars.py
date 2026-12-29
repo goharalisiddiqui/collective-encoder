@@ -1,7 +1,9 @@
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
-from collective_encoder.datamodules.coordinates import CoordinatesDataModule
+import torch
+
 from collective_encoder.common.registry import get_module
+from collective_encoder.datamodules.coordinates import CoordinatesDataModule
 
 
 class ColvarsDataModule(CoordinatesDataModule):
@@ -86,7 +88,7 @@ class ColvarsDataModule(CoordinatesDataModule):
         """
         raise AttributeError("Element symbols are not applicable for COLVAR data.")
 
-    def get_fake_systems(self):
+    def get_fake_systems(self, dtype: Optional[torch.dtype] = None):
         """
         Raise an error as fake systems are not implemented.
         """

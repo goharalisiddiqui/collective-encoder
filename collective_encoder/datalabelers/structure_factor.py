@@ -1,4 +1,4 @@
-from typing import Dict, List, Union, Optional
+from typing import Dict, List, Optional, Union
 
 import MDAnalysis as mda
 import numpy as np
@@ -109,11 +109,7 @@ class StaticStructureFactorLabeler(MDALabeler):
             return {key: np.ones(len(self.q_arr), dtype=float)}
 
         positions = self.atoms.positions
-        box = (
-            self.atoms.universe.dimensions
-            if (self.use_pbc and hasattr(self.atoms.universe, "dimensions"))
-            else None
-        )
+        box = self._get_valid_pbc_box(self.atoms.universe, use_pbc=self.use_pbc)
 
         # Compute all N(N-1)/2 pairwise distances
         dists = mda.lib.distances.self_distance_array(positions, box=box)
@@ -121,8 +117,8 @@ class StaticStructureFactorLabeler(MDALabeler):
         # Vectorized Debye formula computation for all q values
         # q_arr shape: (K, 1), dists shape: (1, M) -> QR shape: (K, M)
         QR = self.q_arr[:, None] * dists[None, :]
-        sinc_QR = np.where(QR > 1e-7, np.sin(QR) / QR, 1.0)
-        
+        sinc_QR = np.sinc(QR / np.pi)
+
         # S(q) = 1 + (2 / N) * sum_{j < k} sin(q * r_{jk}) / (q * r_{jk})
         S_q = 1.0 + (2.0 / float(n_atoms)) * np.sum(sinc_QR, axis=1)
         return {key: np.asarray(S_q, dtype=float)}

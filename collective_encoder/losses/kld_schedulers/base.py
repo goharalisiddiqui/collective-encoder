@@ -23,8 +23,8 @@ class KLDSchedulerBase(CEModule, ABC):
     _IDENTIFIER = ""
     _REQUIRED_ARGS = []
 
-    def __init__(self, 
-                args, 
+    def __init__(self,
+                args,
                 **kwargs):
         """
         Initialize the KLD scheduler.
@@ -37,7 +37,7 @@ class KLDSchedulerBase(CEModule, ABC):
             Additional keyword arguments forwarded to ``CEModule.__init__``.
         """
         super().__init__(args=args, **kwargs)
-    
+
     @abstractmethod
     def get_kld_max(self) -> float:
         """
@@ -66,5 +66,27 @@ class KLDSchedulerBase(CEModule, ABC):
         ----------
         plmodule : pytorch_lightning.LightningModule
             The Lightning module currently being trained.
+        """
+        pass
+
+    def state_dict(self) -> dict:
+        """
+        Return a dictionary of serializable scalar scheduler state.
+
+        Returns
+        -------
+        dict of str to float or int
+            Mapping of internal scheduler state keys to scalar numeric values.
+        """
+        return {}
+
+    def load_state_dict(self, state: dict) -> None:
+        """
+        Restore internal scheduler state from a previously saved state dictionary.
+
+        Parameters
+        ----------
+        state : dict of str to float or int
+            State dictionary produced by :meth:`state_dict`.
         """
         pass

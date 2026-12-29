@@ -87,8 +87,8 @@ class ColvarDataset(Dataset, BaseDataset):
 
     def get_data(self):
         return (
-            np.array([d.detach().cpu().numpy() for d in self.data]),
-            np.array([l.detach().cpu().numpy() for l in self.labels]),
+            np.array([self._tensor_to_numpy(d) for d in self.data]),
+            np.array([self._tensor_to_numpy(lbl) for lbl in self.labels]),
         )
 
     def get_norm_data(self) -> np.ndarray:
@@ -100,7 +100,7 @@ class ColvarDataset(Dataset, BaseDataset):
         numpy.ndarray
             Data to be normalized.
         """
-        return np.array([d.numpy() for d in self.data])
+        return np.array([self._tensor_to_numpy(d) for d in self.data])
 
     def get_datapoint_shape(self) -> tuple:
         """

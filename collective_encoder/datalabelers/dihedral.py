@@ -308,7 +308,10 @@ class DihedralValueLabeler(MDALabeler):
                 "and cannot define a valid dihedral plane."
             )
 
-        val = mda.lib.distances.calc_dihedrals(pos[0], pos[1], pos[2], pos[3])
+        box = self._get_valid_pbc_box(atoms.universe, use_pbc=True)
+        val = mda.lib.distances.calc_dihedrals(
+            pos[0], pos[1], pos[2], pos[3], box=box
+        )
         if not np.isfinite(val):
             self.raise_error(
                 f"Computed dihedral angle for '{label_name}' (selection: '{selection}') is non-finite ({val})."
@@ -342,11 +345,13 @@ class DihedralValueLabeler(MDALabeler):
         """
         grouped: Dict[str, List[float]] = {}
         for label_name, atoms in zip(self.label_list, self.label_atoms):
+            box = self._get_valid_pbc_box(atoms.universe, use_pbc=True)
             dihedral = mda.lib.distances.calc_dihedrals(
                 atoms.positions[0],
                 atoms.positions[1],
                 atoms.positions[2],
                 atoms.positions[3],
+                box=box,
             )
             grouped.setdefault(label_name, []).append(float(dihedral))
 

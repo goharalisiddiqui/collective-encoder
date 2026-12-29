@@ -1,12 +1,13 @@
 import os
-import pytest
-import numpy as np
 
-from collective_encoder.common.module import CEModule
+import numpy as np
+import pytest
+
 from collective_encoder.common.config_check import (
     validate_duplicate_keys,
     validate_required_fields,
 )
+from collective_encoder.common.module import CEModule
 
 
 class SampleModule(CEModule):

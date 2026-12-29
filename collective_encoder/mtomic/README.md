@@ -4,4 +4,6 @@ This module contains utilities to export trained models into the [Metatomic](htt
 
 ## Components
 
-- **`CEWrapper`**: A PyTorch `nn.Module` wrapper that packages the trained Collective Encoder (along with any necessary preprocessing datasets, like SOAP calculators or graph constructors) into a single module compatible with `metatomic.torch`. This wrapped model can then be exported via TorchScript for production use.
+- **`MetatomicCV`** ([`wrapper.py`](wrapper.py)): A PyTorch `nn.Module` wrapper that packages a trained Collective Encoder model together with its Metatomic data processor (such as `MetatomicDistanceDataset`, `MetatomicSOAPDataset`, or `MetatomicSoapPowerSpectrumDataset`) into a single `metatomic.torch`-compatible module for TorchScript export.
+  - Infers CV output dimensionality from an explicit `num_outputs` argument, `model.latent_dim`, or `model.num_outputs` (defaulting to `2`).
+  - Handles PLUMED's 0-atom dimensionality probe cleanly, returning consistent `"system"` sample labels across both probe and inference calls.

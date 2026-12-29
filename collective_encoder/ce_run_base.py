@@ -1,38 +1,148 @@
+import argparse
 import gc
 import logging
-import shutil
-_log = logging.getLogger(__name__)
 import os
-import yaml
-
-import argparse
+import random
+import shutil
 import warnings
 
 import numpy as np
-
 import torch
-
+import yaml
 from gslibs.utils.common import recursive_update
-from gslibs.validation.input import check_dict_contains_keys
-
-from collective_encoder.common.config_check import (
-    validate_duplicate_keys, 
-)
 from gslibs.utils.filesystem import create_rundir, output_to_file
 
-from collective_encoder import TENSOR_PRECISION
-from collective_encoder.utils import check_dict_contains_keys
+from collective_encoder import CONFIG_PATH, TENSOR_PRECISION
+from collective_encoder.common.config_check import (
+    validate_duplicate_keys,
+)
 from collective_encoder.common.registry import get_module
-from collective_encoder import CONFIG_PATH
+from collective_encoder.utils import check_dict_contains_keys
 
+_log = logging.getLogger(__name__)
 
 warnings.filterwarnings("ignore", ".*does not have many workers.*")
 torch.set_default_dtype(TENSOR_PRECISION)
 _COMMON_REQUIRED_KEYS = ['outpath', 'outfolder', 'nexp', 'overwrite', 'output_to_file']
-_OVERRIDABLE_DMOD_ARGS = ['batch_size', 'val_batch_size', 
+_OVERRIDABLE_DMOD_ARGS = ['batch_size', 'val_batch_size',
                          'num_workers', 'test_batch_size',
-                         'persistent_workers']
-_VALID_MODULES = ['dmod', 'trainer', 'tester']
+                         'persistent_workers', 'lag', 'symmetric_lag']
+_VALID_MODULES = ['dmod', 'trainer', 'tester', 'sweep']
+
+_PRECISION_MAP = {
+    "fp64": ("fp64", "64-true", torch.float64),
+    "64": ("fp64", "64-true", torch.float64),
+    "64-true": ("fp64", "64-true", torch.float64),
+    "float64": ("fp64", "64-true", torch.float64),
+    "double": ("fp64", "64-true", torch.float64),
+    "fp32": ("fp32", "32-true", torch.float32),
+    "32": ("fp32", "32-true", torch.float32),
+    "32-true": ("fp32", "32-true", torch.float32),
+    "float32": ("fp32", "32-true", torch.float32),
+    "float": ("fp32", "32-true", torch.float32),
+    "bf16": ("bf16", "bf16-mixed", torch.float32),
+    "bf16-mixed": ("bf16", "bf16-mixed", torch.float32),
+    "bfloat16": ("bf16", "bf16-mixed", torch.float32),
+    "bf16-true": ("bf16-true", "bf16-true", torch.bfloat16),
+}
+
+
+def resolve_precision(precision=None):
+    """
+    Resolve a user-facing precision setting into canonical name, PyTorch Lightning
+    ``Trainer(precision=...)`` string, and model parameter ``torch.dtype``.
+
+    Parameters
+    ----------
+    precision : str or int or None, optional
+        Requested precision identifier. Supported canonical values are
+        ``"fp64"`` (default, 64-bit), ``"fp32"`` (32-bit), and ``"bf16"``
+        (``"bf16-mixed"`` with FP32 master weights and BF16 autocast). Common
+        aliases (``"64"``, ``"64-true"``, ``"float64"``, ``"32"``, ``"32-true"``,
+        ``"float32"``, ``"bf16-mixed"``, ``"bfloat16"``, ``"bf16-true"``) are
+        also accepted case-insensitively.
+
+    Returns
+    -------
+    tuple of (str, str, torch.dtype)
+        ``(canonical_name, pl_precision, model_dtype)``.
+
+    Raises
+    ------
+    ValueError
+        If ``precision`` is not a recognized precision specification.
+    """
+    if precision is None:
+        return _PRECISION_MAP["fp64"]
+    key = str(precision).strip().lower()
+    if key not in _PRECISION_MAP:
+        raise ValueError(
+            f"Unsupported precision '{precision}'. Expected one of "
+            "'fp64', 'fp32', 'bf16' (or 'bf16-mixed', 'bf16-true')."
+        )
+    return _PRECISION_MAP[key]
+
+
+def resolve_accumulate_grad_batches(value=1):
+    """
+    Validate and normalize ``accumulate_grad_batches`` for PyTorch Lightning.
+
+    Parameters
+    ----------
+    value : int or dict of int to int or None, optional
+        Number of micro-batches to accumulate gradients over before each
+        optimizer step (default ``1``), or a Lightning epoch-to-factor schedule
+        dictionary ``{start_epoch: accum_steps}``.
+
+    Returns
+    -------
+    int or dict of int to int
+        Validated gradient accumulation specification.
+
+    Raises
+    ------
+    ValueError
+        If ``value`` is not a positive integer or a valid ``dict[int, int]``
+        schedule.
+    """
+    if value is None:
+        return 1
+    if isinstance(value, bool):
+        raise ValueError(
+            f"'accumulate_grad_batches' must be a positive integer or dict, got bool ({value})."
+        )
+    if isinstance(value, int):
+        if value < 1:
+            raise ValueError(
+                f"'accumulate_grad_batches' must be >= 1, got {value}."
+            )
+        return value
+    if isinstance(value, dict):
+        if len(value) == 0:
+            raise ValueError("'accumulate_grad_batches' schedule dict cannot be empty.")
+        normalized = {}
+        for k, v in value.items():
+            if isinstance(k, bool) or isinstance(v, bool):
+                raise ValueError(
+                    "'accumulate_grad_batches' dict keys and values must be integers."
+                )
+            try:
+                epoch_idx = int(k)
+                accum_steps = int(v)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(
+                    f"Invalid accumulate_grad_batches entry ({k!r}: {v!r})."
+                ) from exc
+            if epoch_idx < 0 or accum_steps < 1:
+                raise ValueError(
+                    f"Invalid accumulate_grad_batches schedule entry ({epoch_idx}: {accum_steps}); "
+                    "epoch keys must be >= 0 and accumulation steps must be >= 1."
+                )
+            normalized[epoch_idx] = accum_steps
+        return normalized
+    raise ValueError(
+        f"'accumulate_grad_batches' must be a positive integer or dict, got {type(value).__name__}."
+    )
 
 ##################################
 # Arguments
@@ -54,7 +164,7 @@ def parse_args():
                         help='')
     parser.add_argument('--debug', action='store_true',
                         help='Run in debug mode with small data and epochs')
-    
+
     args = parser.parse_args()
 
     return args
@@ -77,7 +187,35 @@ def get_debug_config_path(settings: dict) -> str:
                         settings.get('module'),
                         'debug.yaml')
 
-def prepare_from_config(config: dict, settings: dict, debug: bool = False):
+def set_global_seed(seed: int) -> None:
+    """
+    Seed Python, NumPy, PyTorch, and PyTorch Lightning RNGs for reproducibility.
+
+    Parameters
+    ----------
+    seed : int
+        Integer random seed.
+    """
+    seed_int = int(seed)
+    random.seed(seed_int)
+    np.random.seed(seed_int)
+    torch.manual_seed(seed_int)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed_int)
+    try:
+        import pytorch_lightning as pl
+        pl.seed_everything(seed_int, workers=True)
+    except Exception:
+        pass
+
+
+def prepare_from_config(
+    config: dict,
+    settings: dict,
+    debug: bool = False,
+    explicit_keys: set = None,
+    preserve_run_dir: bool = False,
+):
     """
     Prepare runtime directory and metadata arguments from an existing config dict.
 
@@ -87,10 +225,17 @@ def prepare_from_config(config: dict, settings: dict, debug: bool = False):
         Configuration dictionary.
     settings : dict
         Module-specific settings (e.g., required keys, module name).
-    config_path : str, optional
-        Path to the configuration file, if available.
     debug : bool, optional
         Whether to run in debug mode.
+    explicit_keys : set of str, optional
+        Set of top-level keys explicitly provided by the user prior to merging
+        ``defaults.yaml``. When provided, stored under ``config['_explicit_config_keys']``
+        so :func:`load_model` only overrides checkpoint hyperparameters for
+        explicitly specified keys.
+    preserve_run_dir : bool, optional
+        When ``True`` (or when ``config.get('preserve_run_dir')`` is truthy),
+        debug overrides from ``debug.yaml`` will not overwrite ``outpath``,
+        ``outfolder``, ``nexp``, ``overwrite``, or ``output_to_file``.
 
     Returns
     -------
@@ -99,26 +244,38 @@ def prepare_from_config(config: dict, settings: dict, debug: bool = False):
     """
     if 'module' not in settings:
         raise ValueError("Module name must be specified in settings.")
-    
+
+    if explicit_keys is not None:
+        config['_explicit_config_keys'] = sorted(explicit_keys)
+
     required_keys = get_required_keys(settings)
     debug_config_path = get_debug_config_path(settings)
-    
+    keep_run_dir = bool(preserve_run_dir or config.get('preserve_run_dir', False))
+
     if debug or config.get('debug', False):
         config['debug'] = True
         if os.path.isfile(debug_config_path):
-            recursive_update(config, yaml.safe_load(open(debug_config_path, 'r')))
-        torch.manual_seed(0)
-        np.random.seed(0)
+            with open(debug_config_path, 'r') as f:
+                debug_cfg = yaml.safe_load(f) or {}
+            if keep_run_dir:
+                for dir_key in ('outpath', 'outfolder', 'nexp', 'overwrite', 'output_to_file'):
+                    debug_cfg.pop(dir_key, None)
+            recursive_update(config, debug_cfg)
+        if config.get('seed') is None:
+            set_global_seed(0)
         print("Running in debug mode.")
-        
+
+    if config.get('seed') is not None:
+        set_global_seed(int(config['seed']))
+
     check_dict_contains_keys(config, required_keys=required_keys)
 
     ##################################
     # Output directory
     ##################################
-    run_dir = create_rundir(config['outpath'], 
-                            config['outfolder'], 
-                            config['nexp'], 
+    run_dir = create_rundir(config['outpath'],
+                            config['outfolder'],
+                            config['nexp'],
                             overwrite=config['overwrite'])
 
     ##################################
@@ -126,7 +283,7 @@ def prepare_from_config(config: dict, settings: dict, debug: bool = False):
     ##################################
     if config.get('output_to_file', False):
         output_to_file(run_dir, filename="out.txt")
-    
+
     ##################################
     # Meta args used in all modules
     ##################################
@@ -170,7 +327,7 @@ def _read_config(config_path: str) -> dict:
     validate_duplicate_keys(config_path)
 
     with open(config_path, 'r') as f:
-        config = yaml.safe_load(f)
+        config = yaml.safe_load(f) or {}
 
     return config
 
@@ -226,14 +383,14 @@ def _prepare(settings: dict, config_path: str = None, debug: bool = False):
         Processed configuration dictionary and metadata arguments.
     """
     if 'module' not in settings:
-        raise ValueError(f"Missing module name in settings.")
+        raise ValueError("Missing module name in settings.")
     if settings['module'] not in _VALID_MODULES:
         raise ValueError(f"Invalid or missing module name in settings. "
                          f"Valid modules: {_VALID_MODULES}")
     # Load default configuration
     default_config_path = get_default_config_path(settings)
     config = _read_config(default_config_path)
-    
+
     # Read user-provided configuration
     if config_path is None:
         args = parse_args()
@@ -242,21 +399,29 @@ def _prepare(settings: dict, config_path: str = None, debug: bool = False):
     current_config = _read_config(config_path)
 
     # Update the default configuration with user-provided values
+    explicit_keys = set(current_config.keys())
     recursive_update(config, current_config)
 
-    config, settings = prepare_from_config(config, settings, debug=debug)
+    config, settings = prepare_from_config(
+        config,
+        settings,
+        debug=debug,
+        explicit_keys=explicit_keys,
+    )
 
-    # Save the final configuration
+    # Save the final resolved configuration (preserving raw user config alongside if present)
     run_dir = settings['run_dir']
     run_config_target = os.path.join(run_dir, "run_config.yaml")
+    config_to_save = {
+        k: v for k, v in config.items() if k != '_explicit_config_keys'
+    }
+    with open(run_config_target, 'w') as f:
+        yaml.safe_dump(config_to_save, f, sort_keys=False)
     if config_path and os.path.isfile(config_path):
-        shutil.copy2(config_path, run_config_target)
-    else:
-        with open(run_config_target, 'w') as f:
-            yaml.dump(config, f)
+        shutil.copy2(config_path, os.path.join(run_dir, "user_config.yaml"))
 
     return config, settings
-    
+
 
 def load_datamodule(config, metargs):
     """
@@ -305,7 +470,10 @@ def load_datamodule(config, metargs):
                 and ds.precompute_graphs_dir
                 and not os.path.isdir(ds.precompute_graphs_dir)
             ):
-                candidate = os.path.join(dmod_dir, os.path.basename(ds.precompute_graphs_dir))
+                candidate = os.path.join(
+                    dmod_dir,
+                    os.path.basename(os.path.normpath(ds.precompute_graphs_dir)),
+                )
                 if os.path.isdir(candidate):
                     _log.info(
                         f"Rebasing {split_attr}.precompute_graphs_dir from "
@@ -314,23 +482,35 @@ def load_datamodule(config, metargs):
                     ds.precompute_graphs_dir = candidate
 
         dm_args = dm.get_args()
-        dm_override_args = config.get('datamodule_args', {})
+        dm_override_args = config.get('datamodule_args') or {}
         for key, value in dm_override_args.items():
             if key not in _OVERRIDABLE_DMOD_ARGS:
                 if config.get('debug', False):
                     continue
                 raise ValueError(f"Cannot override datamodule argument '{key}'. "
                                  f"Allowed keys: {_OVERRIDABLE_DMOD_ARGS}")
+            if key == "batch_size":
+                if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+                    raise ValueError(
+                        f"Overridden 'batch_size' must be a positive integer > 0, got {value!r}."
+                    )
+            elif key in ("val_batch_size", "test_batch_size", "num_workers", "lag"):
+                if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                    raise ValueError(
+                        f"Overridden '{key}' must be a non-negative integer >= 0, got {value!r}."
+                    )
             _log.info(f"Overriding datamodule argument '{key}' with "
                       f"value: {value}, previous value: {getattr(dm, key, 'N/A')}")
             dm_args[key] = value
             setattr(dm, key, value)
+        if dm_override_args and hasattr(dm, "_check_batch_sizes"):
+            dm._check_batch_sizes()
     else:
         dm_type = config['datamodule_type']
         dm_args = config['datamodule_args']
         dm_cls = get_module('datamodules', dm_type)
         dm = dm_cls(args=dm_args, **metargs)
-    
+
     return dm
 
 def load_model(config, metargs, dm):
@@ -358,15 +538,26 @@ def load_model(config, metargs, dm):
         'lr_scheduler': config.get('lr_scheduler', None),
         'lr_scheduler_args': config.get('lr_scheduler_args', {}),
     }
-    nn_args.update(config.get('network_args', config.get('model_args', {})))
+    for opt_key in (
+        'optimizer',
+        'optimizer_args',
+        'lr_warmup',
+        'lr_warmup_args',
+    ):
+        if opt_key in config:
+            nn_args[opt_key] = config[opt_key]
+    nn_args.update(config.get('network_args') or config.get('model_args') or {})
     load_path = config.get('load_network', config.get('load_model', None))
 
     if load_path is not None:
-        if len(config.get('network_args', config.get('model_args', {}))) > 0:
+        user_net_args = config.get('network_args') or config.get('model_args') or {}
+        if len(user_net_args) > 0:
             _log.warning("network_args/model_args will be ignored when loading a model.")
 
         ckpt_path = os.path.join(load_path, "checkpoints")
-        potential_ckpts = [a for a in os.listdir(ckpt_path) if a.endswith(".ckpt")]
+        potential_ckpts = sorted(
+            a for a in os.listdir(ckpt_path) if a.endswith(".ckpt")
+        )
         if len(potential_ckpts) == 0:
             raise FileNotFoundError(f"No checkpoint found in {ckpt_path}")
         for name in ['best', 'saved', 'last']:
@@ -375,14 +566,14 @@ def load_model(config, metargs, dm):
                 break
         else:
             _log.warning("No 'best', 'saved', or 'last' checkpoint found. "
-                            "Using the first available checkpoint.") 
+                            "Using the first available checkpoint.")
             nn_ckpt = os.path.join(ckpt_path, potential_ckpts[0])
         _log.info("Loading network from: " + nn_ckpt)
-        
+
         # We need the network type
         if os.path.isfile(os.path.join(load_path, "run_config.yaml")):
             with open(os.path.join(load_path, "run_config.yaml"), 'r') as f:
-                loaded_config = yaml.safe_load(f)
+                loaded_config = yaml.safe_load(f) or {}
             nn_type = loaded_config.get('network_type', loaded_config.get('model_type', None))
             if nn_type is None:
                 raise ValueError("Missing 'network_type' or 'model_type' in loaded configuration.")
@@ -393,18 +584,39 @@ def load_model(config, metargs, dm):
                                  "model directory, 'model_type' must be "
                                  "specified in the current configuration "
                                  "to load the model.")
-        
-        # torch.serialization.add_safe_globals(torch.serialization.get_unsafe_globals_in_checkpoint(dmod_ckpt)) # !!! Very Unsafe, only do this if you trust the source of the checkpoint !!!
-        nn_args_saved = torch.load(nn_ckpt, 
-                            weights_only=False, 
-                            map_location=torch.device('cpu')
-                        )['hyper_parameters']['args']
+
+        nn_args_saved = torch.load(
+            nn_ckpt,
+            weights_only=False,
+            map_location=torch.device('cpu'),
+        )['hyper_parameters']['args']
+        nn_args_saved = dict(nn_args_saved)
         nn_cls = get_module("models", nn_type)
-        forbidden_overrides = ['normIn'] # Some arguments cannot be overridden when loading a model
-        nn_args_saved.update({k: v for k, v in nn_args.items() if k not in forbidden_overrides})
+        # Only allow explicit top-level optimizer/runtime overrides when loading a checkpoint;
+        # never clobber saved architecture/optimizer hyperparameters with defaults or ignored network_args.
+        _load_override_keys = (
+            'lrate',
+            'weight_decay',
+            'lr_scheduler',
+            'lr_scheduler_args',
+            'optimizer',
+            'optimizer_args',
+            'lr_warmup',
+            'lr_warmup_args',
+        )
+        explicit_keys = config.get('_explicit_config_keys', None)
+        explicit_set = set(explicit_keys) if explicit_keys is not None else None
+        for key in _load_override_keys:
+            if key not in config:
+                continue
+            if explicit_set is not None:
+                if key in explicit_set:
+                    nn_args_saved[key] = config[key]
+            elif config[key] is not None:
+                nn_args_saved[key] = config[key]
         nn_args = nn_cls.extract_args_from_datamodule(dm, nn_args_saved)
         model = nn_cls.load_from_checkpoint(nn_ckpt, args=nn_args, **metargs)
-    
+
     else:
         nn_type = config.get('network_type', config.get('model_type', None))
         if nn_type is None:
@@ -412,10 +624,10 @@ def load_model(config, metargs, dm):
         nn_cls = get_module("models", nn_type)
         nn_args = nn_cls.extract_args_from_datamodule(dm, nn_args)
         model = nn_cls(args=nn_args, **metargs)
-    
+
     return model
 
 
 
 
-    
+

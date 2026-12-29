@@ -1,10 +1,10 @@
 from typing import Any, Dict, List
 
+import matplotlib.pyplot as plt
 import numpy as np
 
-import matplotlib.pyplot as plt
-
 from collective_encoder.testplotters.base import BaseTestPlotter
+
 
 class SimplePlotter(BaseTestPlotter):
     """
@@ -23,7 +23,7 @@ class SimplePlotter(BaseTestPlotter):
     """
     _IDENTIFIER = "SimplePlotter"
     _OPTIONAL_ARGS = BaseTestPlotter._OPTIONAL_ARGS.copy()
-    
+
     def collection_list(self) -> List[str]:
         """
         Define which data types need to be collected across batches.
@@ -74,10 +74,10 @@ class SimplePlotter(BaseTestPlotter):
             raise ValueError(f"Duplicate names found in labels and latent keys. "
                              f"All names must be unique. Found names: {all_names}")
         self.vals = {**labels, **latent, **pred, **meta}
-        
+
         self.plot_vals()
 
-    def after_correlation_matrix(self, 
+    def after_correlation_matrix(self,
                                  corr : Dict[str, Any],
                                  corr_matrix: np.ndarray,
                                  fig: plt.Figure,
@@ -87,9 +87,11 @@ class SimplePlotter(BaseTestPlotter):
         corr_name = corr.get('name', f"correlation_{corr['x']}_{corr['y']}")
         x_labels = corr['x'].split(':')
         y_labels = corr['y'].split(':')
-        
+
         n_x, n_y = len(x_labels), len(y_labels)
-        self.metrics_dict[f"{corr_name}_matrix"] = {
+        if not hasattr(self, "correlation_matrices"):
+            self.correlation_matrices: Dict[str, Dict[str, Any]] = {}
+        self.correlation_matrices[f"{corr_name}_matrix"] = {
             "x_labels": list(x_labels),
             "y_labels": list(y_labels),
             "matrix": corr_matrix.tolist(),
@@ -112,13 +114,22 @@ class SimplePlotter(BaseTestPlotter):
         else:
             eval_entries = corr_matrix.flatten()
 
+        eval_entries = np.asarray(eval_entries, dtype=float)
         eval_entries_abs = np.abs(eval_entries)
-        mean_val = float(np.mean(eval_entries))
-        max_val = float(np.max(eval_entries))
-        min_val = float(np.min(eval_entries))
-        mean_abs_val = float(np.mean(eval_entries_abs))
-        max_abs_val = float(np.max(eval_entries_abs))
-        min_abs_val = float(np.min(eval_entries_abs))
+        if np.any(np.isfinite(eval_entries)):
+            mean_val = float(np.nanmean(eval_entries))
+            max_val = float(np.nanmax(eval_entries))
+            min_val = float(np.nanmin(eval_entries))
+            mean_abs_val = float(np.nanmean(eval_entries_abs))
+            max_abs_val = float(np.nanmax(eval_entries_abs))
+            min_abs_val = float(np.nanmin(eval_entries_abs))
+        else:
+            mean_val = 0.0
+            max_val = 0.0
+            min_val = 0.0
+            mean_abs_val = 0.0
+            max_abs_val = 0.0
+            min_abs_val = 0.0
 
         self.set_metric(f"{corr_name}_mean", mean_val)
         self.set_metric(f"{corr_name}_avg", mean_val)

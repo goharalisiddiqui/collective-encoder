@@ -8,6 +8,7 @@ from collective_encoder.datasets.utils.bondgraph import (
     angle_and_torsion_edges,
     assemble_bonds,
 )
+
 from .base import BaseLabeler
 from .mda import MDALabeler
 
@@ -70,12 +71,10 @@ class TopologyLabeler(MDALabeler):
         Extract internal bond index pairs remapped to ``0 .. self.mol.n_atoms - 1``.
         """
         raw_bonds = self.mol.get_connections("bonds", outside=False).indices
-        remapped: List[Tuple[int, int]] = []
-        mol_indices = self.mol.atoms.indices
-        for b0, b1 in raw_bonds:
-            i0 = int(np.where(mol_indices == b0)[0][0])
-            i1 = int(np.where(mol_indices == b1)[0][0])
-            remapped.append((i0, i1))
+        index_map = {int(idx): pos for pos, idx in enumerate(self.mol.atoms.indices)}
+        remapped: List[Tuple[int, int]] = [
+            (index_map[int(b0)], index_map[int(b1)]) for b0, b1 in raw_bonds
+        ]
         return remapped
 
     def get_label_names(self) -> List[str]:
@@ -117,9 +116,8 @@ class TopologyLabeler(MDALabeler):
             angle_mask = ea_np[:, 0] == 1.0
             torsion_mask = ea_np[:, 1] == 1.0
             angles_arr = ea_np[angle_mask, 2].astype(np.float64)
-            torsion_vals = ea_np[torsion_mask, 2].astype(np.float64)
-            cos_torsions_arr = np.cos(torsion_vals).astype(np.float64)
-            sin_torsions_arr = np.sin(torsion_vals).astype(np.float64)
+            cos_torsions_arr = ea_np[torsion_mask, 3].astype(np.float64)
+            sin_torsions_arr = ea_np[torsion_mask, 4].astype(np.float64)
         else:
             angles_arr = np.empty((0,), dtype=np.float64)
             cos_torsions_arr = np.empty((0,), dtype=np.float64)

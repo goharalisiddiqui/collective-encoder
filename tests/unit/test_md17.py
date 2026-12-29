@@ -1,10 +1,11 @@
 import os
 import tarfile
-import pytest
-import numpy as np
 
-from collective_encoder.datareaders.datasets.md17 import MD17Reader
+import numpy as np
+import pytest
+
 from collective_encoder.common.registry import get_module
+from collective_encoder.datareaders.datasets.md17 import MD17Reader
 
 
 def test_resolver_md17():

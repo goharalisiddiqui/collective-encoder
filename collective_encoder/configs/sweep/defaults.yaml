@@ -1,7 +1,7 @@
 outpath: "./train_runs/hpo"
 outfolder: "sweep"
 nexp: 1
-overwrite: True
+overwrite: False
 output_to_file: True
 verbose: True
 
@@ -14,8 +14,8 @@ executor: "local"
 slurm_header_file: null
 slurm_poll_interval: 10
 
-mode: "grid"
-sampler: "grid"
+mode: null
+sampler: null
 sampler_args: {}
 pruner: "none"
 pruner_args: {}
@@ -25,11 +25,11 @@ timeout: null
 n_jobs: 1
 
 metrics: ["val_loss"]
-direction: "minimize"
+direction: null
 
 wandb: False
-wandb_project: "information-bottleneck"
-wandb_entity: "goharalisiddiqui-tum"
+wandb_project: null
+wandb_entity: null
 
 search_space: {}
 trials_subfolder: "trials"

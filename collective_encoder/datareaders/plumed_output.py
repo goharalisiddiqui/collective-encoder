@@ -1,13 +1,11 @@
-import numpy as np
-import pandas as pd
-import torch
-from typing import Any, List, Dict, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 
-from collective_encoder import TENSOR_PRECISION
-from collective_encoder.common.registry import get_module
 import gslibs.validation as gsv
+import numpy as np
+import torch
 from gslibs.utils.plumed import plumed_outfile_reader
 
+from collective_encoder.common.registry import get_module
 from collective_encoder.datalabelers.base import BaseLabeler
 from collective_encoder.datareaders.base import BaseDataReader
 
@@ -136,11 +134,25 @@ class PlumedOutputReader(BaseDataReader):
         self.label_list = labeler.get_label_names()
 
         trajs, labels = [], []
-        drop_cols = list(getattr(labeler, "columns", None) or self.label_list)
+        drop_cols_set = set()
+        if hasattr(labeler, "columns") and labeler.columns:
+            drop_cols_set.update(labeler.columns)
+        elif hasattr(labeler, "child_labelers"):
+            for child in labeler.child_labelers:
+                if hasattr(child, "columns") and child.columns:
+                    drop_cols_set.update(child.columns)
+        if not drop_cols_set:
+            drop_cols_set.update(self.label_list)
+        drop_cols = list(drop_cols_set)
 
-        for seq_indices in indices:
+        self.last_split_frame_positions: List[np.ndarray] = []
+        for seq_idx, seq_indices in enumerate(indices):
+            processed_seq = list(seq_indices)
+            for processor in self.processors:
+                processed_seq = processor.prepare_seq(processed_seq)
+
             # Extract data for this sequence
-            seq_data = self.data.iloc[seq_indices]
+            seq_data = self.data.iloc[processed_seq]
 
             # Exclude any columns used in labels
             seq_data = seq_data.drop(columns=drop_cols, errors='ignore')
@@ -148,19 +160,35 @@ class PlumedOutputReader(BaseDataReader):
             # Convert to numpy array
             traj_data = seq_data.values  # Shape: (n_frames, n_features)
 
-            if len(seq_indices) == 0:
+            target_dtype = torch.get_default_dtype()
+            if len(processed_seq) == 0:
                 label_data = {
-                    k: torch.zeros((0, 0), dtype=TENSOR_PRECISION)
+                    k: torch.zeros((0, 0), dtype=target_dtype)
                     for k in self.label_list
                 }
             else:
-                raw_dict = labeler.compute(seq_indices)
+                raw_dict = labeler.compute(processed_seq)
                 label_data = {}
                 for k, v in raw_dict.items():
                     arr = np.asarray(v, dtype=float)
                     if arr.ndim == 1:
-                        arr = arr.reshape(len(seq_indices), -1)
-                    label_data[k] = torch.as_tensor(arr, dtype=TENSOR_PRECISION)
+                        arr = arr.reshape(len(processed_seq), -1)
+                    label_data[k] = torch.as_tensor(arr, dtype=target_dtype)
+
+            split_positions = np.arange(len(traj_data), dtype=int)
+            for processor in self.processors:
+                if (
+                    hasattr(processor, "should_apply_to_split")
+                    and not processor.should_apply_to_split(seq_idx)
+                ):
+                    continue
+                traj_data, label_data = processor.postprocess_seq(traj_data, label_data)
+                mask = getattr(processor, "last_mask", None)
+                if mask is not None and len(mask) == len(split_positions):
+                    split_positions = split_positions[np.asarray(mask, dtype=bool)]
+                elif len(traj_data) != len(split_positions):
+                    split_positions = np.arange(len(traj_data), dtype=int)
+            self.last_split_frame_positions.append(split_positions)
 
             trajs.append(traj_data)
             labels.append(label_data)
@@ -170,6 +198,10 @@ class PlumedOutputReader(BaseDataReader):
                     f"{[t.shape for t in trajs]}.")
 
         return trajs, labels
+
+    def release_memory(self) -> None:
+        """Release the in-memory PLUMED DataFrame after datasets are created."""
+        self.data = None
 
     def _initialize_labeler(
         self,

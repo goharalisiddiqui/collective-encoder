@@ -1,5 +1,6 @@
-import numpy as np
 from typing import Dict, List, Optional, Union
+
+import numpy as np
 
 from .base import BaseLabeler
 
@@ -33,7 +34,7 @@ class DummyLabeler(BaseLabeler):
                  ) -> None:
         super().__init__(args=args, **kwargs)
         pass
-    
+
     def _print_init_banner(self):
         pass # Suppress banner for dummy labeler
 

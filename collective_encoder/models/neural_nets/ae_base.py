@@ -1,10 +1,8 @@
 from abc import ABC, abstractmethod
-from typing import Any, Tuple, Union, Dict
+from typing import Any, Dict, Optional, Tuple, Union
 
 import numpy as np
-
 import torch
-import torch.nn.functional as F
 
 from collective_encoder.models.neural_nets.base import CENetBase
 
@@ -21,7 +19,7 @@ class AEBase(CENetBase, ABC):
     ``super().__init__()``.
     """
 
-    _REQUIRED_ARGS = ['encoder_network', 'decoder_network', 
+    _REQUIRED_ARGS = ['encoder_network', 'decoder_network',
                       'datapoint_shape', 'dataset_type']
     _OPTIONAL_ARGS = CENetBase._OPTIONAL_ARGS.copy()
     _OPTIONAL_ARGS.update({
@@ -66,17 +64,17 @@ class AEBase(CENetBase, ABC):
         """
         super().__init__(args=args, **kwargs)
         self.metatomic_model_cls = MetatomicModelAE
-        
+
         assert self.dataset_type in self._COMPATIBLE_DATASETS, (
             f"Dataset type '{self.dataset_type}' is not compatible with AE. "
             f"Compatible types: {self._COMPATIBLE_DATASETS}"
         )
-        
+
         encoder_nodes = [int(x) for x in self.encoder_network]
         encoder_nodes.insert(0, self.datapoint_shape[0])
-        
+
         self.latent_dim = encoder_nodes[-1]
-        
+
         decoder_nodes = [int(x) for x in self.decoder_network]
         decoder_nodes.insert(0, self.latent_dim)
         decoder_nodes.append(self.datapoint_shape[0])
@@ -84,7 +82,7 @@ class AEBase(CENetBase, ABC):
         self.encoder_network = encoder_nodes
         self.decoder_network = decoder_nodes
         self.init_network()
-    
+
     @abstractmethod
     def init_network(self):
         """
@@ -99,10 +97,10 @@ class AEBase(CENetBase, ABC):
     # ------------------------------------------------------------------
     # Dense-tensor normalization
     # ------------------------------------------------------------------
-    
+
     def get_norm_len(self) -> int:
         return self.datapoint_shape[0]
-    
+
     def _validate_norm_sizes(self, Mean, Range):
         expected_numel = int(np.prod(self.datapoint_shape))
         if Mean.numel() != expected_numel:
@@ -114,22 +112,28 @@ class AEBase(CENetBase, ABC):
 
     def forward(self, data):
         meta = {}
-        latent, meta_latent = self._encode(data)
+        x_norm = self.normalize(data)
+        latent, meta_latent = self.encoder(x_norm)
         latent, meta_sample = self.latent_to_decoder_input(latent)
-        output, meta_dec = self._decode(latent)
+        out_norm, meta_dec = self.decoder(latent)
+        output = self.denormalize(out_norm) if out_norm is not None else None
+        if self.normIn:
+            meta["inp_norm"] = x_norm
+            if out_norm is not None:
+                meta["output_norm"] = out_norm
         meta.update(meta_latent)
         meta.update(meta_dec)
         meta.update(meta_sample)
         return output, latent, meta
 
     def _normalize(self, x: torch.Tensor) -> torch.Tensor:
-        mean_expanded = self.Mean.view(1, *(x.shape[1:])).expand(x.shape)
-        range_expanded = self.Range.view(1, *(x.shape[1:])).expand(x.shape)
+        mean_expanded = self.Mean.to(device=x.device, dtype=x.dtype).view(1, *(x.shape[1:])).expand(x.shape)
+        range_expanded = self.Range.to(device=x.device, dtype=x.dtype).view(1, *(x.shape[1:])).expand(x.shape)
         return (x - mean_expanded) / range_expanded
 
     def _denormalize(self, x: torch.Tensor) -> torch.Tensor:
-        mean_expanded = self.Mean.view(1, *(x.shape[1:])).expand(x.shape)
-        range_expanded = self.Range.view(1, *(x.shape[1:])).expand(x.shape)
+        mean_expanded = self.Mean.to(device=x.device, dtype=x.dtype).view(1, *(x.shape[1:])).expand(x.shape)
+        range_expanded = self.Range.to(device=x.device, dtype=x.dtype).view(1, *(x.shape[1:])).expand(x.shape)
         return x * range_expanded + mean_expanded
 
     # ------------------------------------------------------------------
@@ -161,10 +165,11 @@ class AEBase(CENetBase, ABC):
 
     def reparametrize_multivariate(self, mu: torch.Tensor, logvar: torch.Tensor) -> torch.Tensor:
         """
-        Sample a latent vector using a standard multivariate normal distribution.
+        Sample a latent vector from an isotropic diagonal multivariate normal distribution.
 
-        Draws noise from ``MultivariateNormal(0, I)`` via ``rsample`` and scales
-        and shifts it by ``exp(0.5 * logvar)`` and ``mu``.
+        Computes ``mu + exp(0.5 * logvar) * eps`` with ``eps ~ N(0, I)`` in
+        :math:`O(D)` time without Cholesky factorization, supporting all
+        floating-point precisions including ``bfloat16``.
 
         Parameters
         ----------
@@ -179,12 +184,7 @@ class AEBase(CENetBase, ABC):
             Reparametrized latent sample tensor with the same shape as ``mu``.
         """
         std = torch.exp(0.5 * logvar)
-        dist = torch.distributions.MultivariateNormal(
-            torch.zeros(mu.shape[1], dtype=mu.dtype, device=mu.device), 
-            torch.eye(mu.shape[1], dtype=mu.dtype, device=mu.device)
-            )
-        samples = dist.rsample(mu.shape[:-1]).to(mu.device)
-        return mu + samples * std
+        return mu + std * torch.randn_like(std)
 
     # ------------------------------------------------------------------
     # Subclass hooks
@@ -226,9 +226,13 @@ class AEBase(CENetBase, ABC):
         """
         return "latent"
 
-    def export_latent(self, latent: torch.Tensor, labels: torch.Tensor = None) -> None:
+    def save_latent(self, latent: torch.Tensor, labels: torch.Tensor = None) -> None:
         """
         Export latent representations and optional labels to disk.
+
+        Replaces the shadowed ``export_latent`` method name so it does not
+        collide with the boolean ``self.export_latent`` configuration flag
+        inherited from :class:`CEModelBase`.
 
         Parameters
         ----------
@@ -242,7 +246,7 @@ class AEBase(CENetBase, ABC):
         NotImplementedError
             Always raised by the base class unless overridden by a subclass.
         """
-        raise NotImplementedError("export_latent() not implemented for this model")
+        raise NotImplementedError("save_latent() not implemented for this model")
 
     def get_metatomic_model(self):
         """
@@ -269,12 +273,14 @@ class MetatomicModelAE(torch.nn.Module):
     can be normalized and encoded directly into latent means.
     """
 
-    def __init__(self,
-                encoder: torch.nn.Module,
-                normIn: bool = False,
-                dmean: torch.Tensor = torch.zeros(1),
-                drange: torch.Tensor = torch.ones(1),
-                ):
+    def __init__(
+        self,
+        encoder: torch.nn.Module,
+        normIn: bool = False,
+        dmean: Optional[torch.Tensor] = None,
+        drange: Optional[torch.Tensor] = None,
+        latent_dim: Optional[int] = None,
+    ):
         """
         Initialize the Metatomic autoencoder inference wrapper.
 
@@ -287,18 +293,56 @@ class MetatomicModelAE(torch.nn.Module):
             Whether to normalize inputs before invoking ``encoder``, by default
             ``False``.
         dmean : torch.Tensor, optional
-            Feature mean tensor registered as the ``Mean`` buffer, by default
-            ``torch.zeros(1)``.
+            Feature mean tensor registered as the ``Mean`` buffer. Defaults to
+            ``torch.zeros(1)`` when ``None``.
         drange : torch.Tensor, optional
-            Feature scale tensor registered as the ``Range`` buffer, by default
-            ``torch.ones(1)``.
+            Feature scale tensor registered as the ``Range`` buffer. Defaults to
+            ``torch.ones(1)`` when ``None``.
+        latent_dim : int, optional
+            Number of collective variables output by this wrapper. When
+            ``None``, inferred from ``encoder.layers[-1]`` if available.
         """
         super().__init__()
         self.encoder = encoder
+        if latent_dim is not None:
+            self.latent_dim: Optional[int] = int(latent_dim)
+        elif (
+            hasattr(encoder, "layers")
+            and isinstance(encoder.layers, (list, tuple))
+            and len(encoder.layers) > 0
+        ):
+            self.latent_dim = int(encoder.layers[-1])
+        elif getattr(encoder, "latent_dim", None) is not None:
+            self.latent_dim = int(getattr(encoder, "latent_dim"))
+        else:
+            self.latent_dim = None
 
-        self.register_buffer('normIn', torch.tensor(normIn, dtype=torch.bool))
-        self.register_buffer('Mean', dmean)
-        self.register_buffer('Range', drange)
+        enc_dtype: Optional[torch.dtype] = None
+        for param in encoder.parameters():
+            if param.is_floating_point():
+                enc_dtype = param.dtype
+                break
+
+        mean_buf = (
+            dmean.detach().clone()
+            if isinstance(dmean, torch.Tensor)
+            else torch.zeros(1, dtype=enc_dtype or torch.get_default_dtype())
+        )
+        range_buf = (
+            drange.detach().clone()
+            if isinstance(drange, torch.Tensor)
+            else torch.ones(1, dtype=enc_dtype or torch.get_default_dtype())
+        )
+        if enc_dtype is not None:
+            mean_buf = mean_buf.to(dtype=enc_dtype)
+            range_buf = range_buf.to(dtype=enc_dtype)
+
+        norm_flag = (
+            bool(normIn.item()) if isinstance(normIn, torch.Tensor) else bool(normIn)
+        )
+        self.register_buffer("normIn", torch.tensor(norm_flag, dtype=torch.bool))
+        self.register_buffer("Mean", mean_buf)
+        self.register_buffer("Range", range_buf)
 
     def normalize(self, x: torch.Tensor):
         """
@@ -334,7 +378,15 @@ class MetatomicModelAE(torch.nn.Module):
         torch.Tensor
             Latent mean tensor produced by ``self.encoder``.
         """
+        if x.dim() > 2:
+            x = x.reshape(x.size(0), -1)
+        if x.dtype != self.Mean.dtype:
+            x = x.to(dtype=self.Mean.dtype)
         x = self.normalize(x)
-        latent, _ = self.encoder(x)
-        mean, logvar = latent
-        return mean
+        out = self.encoder(x)
+        if isinstance(out, tuple):
+            latent = out[0]
+            if isinstance(latent, tuple):
+                return latent[0]
+            return latent
+        return out

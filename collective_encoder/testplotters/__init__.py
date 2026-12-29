@@ -6,7 +6,8 @@ correlation matrices, and evaluating disentanglement metrics.
 """
 
 
-from collective_encoder.common.registry import define_kind, register, lazy_exports
+from collective_encoder.common.registry import define_kind, lazy_exports, register
+
 from .base import BaseTestPlotter
 
 define_kind("testplotters", BaseTestPlotter)

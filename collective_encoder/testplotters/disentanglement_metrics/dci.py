@@ -1,14 +1,16 @@
 import os
-from typing import Dict, List, Tuple, Union, Optional, Any
+from typing import Any, Dict, List, Optional
 
 import numpy as np
-import matplotlib.pyplot as plt
 from sklearn.ensemble import GradientBoostingRegressor, RandomForestRegressor
-from sklearn.linear_model import Ridge, Lasso
+from sklearn.linear_model import Lasso, Ridge
 from sklearn.metrics import r2_score
 from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import StandardScaler
 
-from collective_encoder.testplotters.disentanglement_metrics.base import BaseDisentanglementMetric
+from collective_encoder.testplotters.disentanglement_metrics.base import (
+    BaseDisentanglementMetric,
+)
 
 
 class DisentanglementDCIMetric(BaseDisentanglementMetric):
@@ -89,8 +91,9 @@ class DisentanglementDCIMetric(BaseDisentanglementMetric):
         conf_level = float(getattr(self, "confidence_interval", 0.95))
         test_split_ratio = float(getattr(self, "test_split", 0.3))
 
-        rng = np.random.default_rng()
+        rng = self._get_rng()
         seeds = rng.integers(0, 2**31 - 1, size=num_models)
+        is_linear_reg = str(self.regressor_type).lower() in ("ridge", "lasso")
 
         all_disentanglement = []
         all_completeness = []
@@ -109,15 +112,25 @@ class DisentanglementDCIMetric(BaseDisentanglementMetric):
                 random_state=int(seed_val),
             )
 
+            # Standardize latents for linear models so |coef_| reflects
+            # scale-invariant feature importance across latent dimensions.
+            if is_linear_reg:
+                scaler = StandardScaler()
+                z_train_fit = scaler.fit_transform(z_train)
+                z_test_fit = scaler.transform(z_test)
+            else:
+                z_train_fit = z_train
+                z_test_fit = z_test
+
             # R matrix: (num_latents, num_factors)
             R = np.zeros((num_latents, num_factors), dtype=float)
             test_scores = np.zeros(num_factors, dtype=float)
 
             for k_idx in range(num_factors):
                 model_k = self._get_regressor(seed=seed_val)
-                model_k.fit(z_train, y_train[:, k_idx])
+                model_k.fit(z_train_fit, y_train[:, k_idx])
 
-                y_pred = model_k.predict(z_test)
+                y_pred = model_k.predict(z_test_fit)
                 r2 = float(r2_score(y_test[:, k_idx], y_pred))
                 # Clip negative R2 at 0
                 test_scores[k_idx] = max(0.0, r2)
@@ -170,7 +183,7 @@ class DisentanglementDCIMetric(BaseDisentanglementMetric):
                     entropy_k = -np.sum(p_nz * np.log(p_nz)) / log_D
                     C_k[k] = max(0.0, 1.0 - entropy_k)
                 else:
-                    C_k[k] = 1.0
+                    C_k[k] = 0.0
                 per_factor_completeness[factor_names[k]].append(C_k[k])
 
             C_overall = float(np.mean(C_k))
@@ -224,6 +237,7 @@ class DisentanglementDCIMetric(BaseDisentanglementMetric):
         self.log_result_msg("=" * 60)
 
         # Save data files in data/
+        self._ensure_data_dir()
         dci_arr = np.column_stack([all_disentanglement, all_completeness, all_informativeness])
         np.save(os.path.join(self.data_dir, "dci_scores.npy"), dci_arr)
         np.save(os.path.join(self.data_dir, "importance_matrix.npy"), mean_R)

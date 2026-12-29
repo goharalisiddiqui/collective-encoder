@@ -22,8 +22,8 @@ class CELossBase(torch.nn.Module, CEModule, ABC):
         Additional keyword arguments forwarded to the parent modules.
     """
 
-    def __init__(self, 
-                args: Dict[str, Any] = None, 
+    def __init__(self,
+                args: Dict[str, Any] = None,
                 **kwargs) -> None:
         """
         Initialize the loss module and its parent classes.
@@ -35,7 +35,7 @@ class CELossBase(torch.nn.Module, CEModule, ABC):
         **kwargs
             Additional keyword arguments forwarded to ``CEModule.__init__``.
         """
-        
+
         torch.nn.Module.__init__(self)
         CEModule.__init__(self, args=args, **kwargs)
 

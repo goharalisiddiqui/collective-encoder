@@ -1,13 +1,14 @@
 import os
-from typing import Dict, List, Tuple, Union, Optional, Any
+from typing import Dict, List
 
 import numpy as np
-import matplotlib.pyplot as plt
 from sklearn.linear_model import LinearRegression
 from sklearn.metrics import r2_score
 from sklearn.model_selection import train_test_split
 
-from collective_encoder.testplotters.disentanglement_metrics.base import BaseDisentanglementMetric
+from collective_encoder.testplotters.disentanglement_metrics.base import (
+    BaseDisentanglementMetric,
+)
 
 
 class DisentanglementSAPMetric(BaseDisentanglementMetric):
@@ -54,7 +55,7 @@ class DisentanglementSAPMetric(BaseDisentanglementMetric):
         conf_level = float(getattr(self, "confidence_interval", 0.95))
         test_split_ratio = float(getattr(self, "test_split", 0.3))
 
-        rng = np.random.default_rng()
+        rng = self._get_rng()
         seeds = rng.integers(0, 2**31 - 1, size=num_models)
 
         all_sap_scores = []
@@ -135,6 +136,7 @@ class DisentanglementSAPMetric(BaseDisentanglementMetric):
         self.log_result_msg("=" * 60)
 
         # Save data files in data/
+        self._ensure_data_dir()
         np.save(os.path.join(self.data_dir, "sap_scores.npy"), np.array(all_sap_scores))
         np.save(os.path.join(self.data_dir, "score_matrix.npy"), mean_score_matrix)
 
@@ -162,7 +164,7 @@ class DisentanglementSAPMetric(BaseDisentanglementMetric):
                 col_names=factor_names,
                 xlabel="Generative Factor",
                 ylabel="Latent Dimension",
-                title=f"Univariate Predictability Score Matrix S(z_i; v_k) [R²]\n(Overall SAP: {sap_stats['mean']:.3f} ± {sap_stats['ci']:.3f} 95% CI)",
+                title=f"Univariate Predictability Score Matrix S(z_i; v_k) [R²]\n(Overall SAP: {sap_stats['mean']:.3f} ± {sap_stats['ci']:.3f} {conf_pct}% CI)",
                 image_name="sap_score_matrix",
                 cbar_label="Univariate R² Score",
                 cmap="Greens",

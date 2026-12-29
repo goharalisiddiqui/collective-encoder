@@ -35,5 +35,9 @@ Datasets are registered under the `"datasets"` kind in [`__init__.py`](__init__.
 | `BONDGRAPH` | `BondGraphDataset` | Converts molecular structures into PyTorch Geometric graphs with bond lengths, angles, and dihedrals. |
 | `BONDGRAPH_LATENT` | `BondGraphLatentDataset` | Constructs bond graphs paired with pre-computed latent vectors. |
 | `SOAP` | `SOAPDataset` | Computes Smooth Overlap of Atomic Positions (SOAP) descriptors. |
-| `SOAP_PS` | `SoapPowerSpectrumDataset` | Computes SOAP power spectrum descriptors via `featomic`. |
+| `SOAP_PS` (or `SOAP_POWER_SPECTRUM`) | `SoapPowerSpectrumDataset` | Computes SOAP power spectrum descriptors via `featomic` (including all unordered cross-species pairs). |
 | `COLVAR` | `ColvarDataset` | Wraps 2-D tabular collective variable arrays into `(data, label)` tensor pairs. |
+
+## Dataset Wrappers
+
+- **`TimeLaggedDataset`** (`time_lagged.py`): Picklable `torch.utils.data.Dataset` wrapper that pairs sequential frames `(x_t, labels_t)` with future target frames `x_{t+lag}` (and optionally reverse-time pairs when `symmetric=True`), yielding 3-tuples `(x_t, labels_t, x_{t+lag})` for time-lagged autoencoder / VAE training.

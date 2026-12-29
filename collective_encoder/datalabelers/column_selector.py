@@ -1,6 +1,7 @@
-import pandas as pd
+from typing import Dict, List, Optional, Union
+
 import numpy as np
-from typing import Optional, Dict, List, Union
+import pandas as pd
 
 from .base import BaseLabeler
 
@@ -50,7 +51,7 @@ class ColumnSelectorLabeler(BaseLabeler):
             self.raise_error(f"The following specified "
                              f"columns are not present in the "
                              f"dataframe: {missing_columns}")
-        
+
     def get_label_names(self) -> List[str]:
         """
         Return the dictionary key name for this labeler.
@@ -77,6 +78,9 @@ class ColumnSelectorLabeler(BaseLabeler):
             Dictionary mapping the label name to a NumPy array of values from the
             selected columns for the given indices.
         """
-        selected_data = self.dataframe.loc[indices, self.columns]
+        if indices is None:
+            selected_data = self.dataframe[self.columns]
+        else:
+            selected_data = self.dataframe.iloc[indices][self.columns]
         return {self.get_default_label_name(): np.asarray(selected_data.values, dtype=float)}
-        
+

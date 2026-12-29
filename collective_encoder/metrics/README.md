@@ -37,6 +37,6 @@ Metrics are registered under the `"metrics"` kind in [`__init__.py`](__init__.py
 
 | Registry Key | Class | Description |
 | :--- | :--- | :--- |
-| `MAE` | `CEMetricMAE` | Mean Absolute Error between inputs and reconstructed outputs. |
-| `MAE_DICT` | `CEMetricMAEDict` | Component-wise Mean Absolute Error for dictionary outputs (e.g., `BGE` models). |
-| `KLD` | `CEMetricKLD` | Tracks Kullback-Leibler divergence as a validation/test metric. |
+| `MAE` | `CEMetricMAE` | Mean Absolute Error between targets (`meta["target"]` when time-lagged, else inputs) and reconstructed outputs (`_REQUIRES_OUTPUT = True`). |
+| `MAE_DICT` | `CEMetricMAEDict` | Component-wise Mean Absolute Error for dictionary outputs (e.g., `BGE` models; masks target NaN padding only so NaN predictions propagate cleanly; `_REQUIRES_OUTPUT = True`). |
+| `KLD` | `CEMetricKLD` | Tracks Kullback-Leibler divergence as a validation/test metric (runs on encoder-only models even when `output is None`; `_REQUIRES_OUTPUT = False`). |

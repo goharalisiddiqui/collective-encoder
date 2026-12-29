@@ -1,37 +1,40 @@
-from typing import List, Tuple, Dict, Optional
+import functools
+import math
+from typing import Dict, List, Optional, Tuple
 
-import numpy as np
 import ase
-
+import numpy as np
 import torch
+from rdkit import Chem
 from torch import Tensor
-
 from torch_geometric.data import Data
 
-from rdkit import Chem
-
 from collective_encoder import TENSOR_PRECISION
+
 
 def dihedral(p0: np.ndarray, p1: np.ndarray, p2: np.ndarray, p3: np.ndarray) -> float:
     '''
     Compute dihedral angle defined by four points p0-p1-p2-p3 in radians.
-    
+
     Parameters
     ----------
     p0, p1, p2, p3 : np.ndarray
         3D coordinates of the four points defining the dihedral angle.
-    
+
     Returns
     -------
     float
         Dihedral angle in radians in the range [-pi, pi].
-    
+
     '''
     b0 = p0 - p1
     b1 = p2 - p1
     b2 = p3 - p2
-    # Normalize b1 so that projection works correctly
-    b1n = b1 / np.linalg.norm(b1)
+    # Normalize b1 so that projection works correctly (guard zero-length bond)
+    b1_norm = float(np.linalg.norm(b1))
+    if b1_norm == 0.0:
+        return 0.0
+    b1n = b1 / b1_norm
     v = b0 - np.dot(b0, b1n) * b1n
     w = b2 - np.dot(b2, b1n) * b1n
     x = np.dot(v, w)
@@ -41,12 +44,12 @@ def dihedral(p0: np.ndarray, p1: np.ndarray, p2: np.ndarray, p3: np.ndarray) -> 
 def bond_type_one_hot(kind: str) -> List[float]:
     '''
     Return one-hot encoding for bond type. Supported types: single, double, triple, aromatic, virtual.
-    
+
     Parameters
     ----------
     kind : str
-        Bond type as a string. Must be one of: "single", "double", "triple", "aromatic", "virtual". 
-    
+        Bond type as a string. Must be one of: "single", "double", "triple", "aromatic", "virtual".
+
     Returns
     -------
     List[float]
@@ -58,21 +61,21 @@ def bond_type_one_hot(kind: str) -> List[float]:
     vec[mapping[kind]] = 1.0
     return vec
 
-def bond_node_features(atoms: ase.Atoms, 
+def bond_node_features(atoms: ase.Atoms,
                        bonds: List[Tuple[int, int, float]],
                        dtype: torch.dtype = TENSOR_PRECISION
                        ) -> Tensor:
     '''
     Compute node features for bond graph. Each node corresponds to a bond (i,j) and has features:
     [Z_i, Z_j, bond_length]
-    
-    Parameters    
+
+    Parameters
     ----------
     atoms : ase.Atoms
         ASE Atoms object containing the structure.
     bonds : List[Tuple[int, int, float]]
-        List of bonds defined as tuples (i, j, distance) where i,j are atom indices and distance is the bond length.    
-        
+        List of bonds defined as tuples (i, j, distance) where i,j are atom indices and distance is the bond length.
+
     Returns
     -------
     Tensor
@@ -87,16 +90,16 @@ def bond_node_features(atoms: ase.Atoms,
         feats.append([Zi, Zj, d])
     return torch.tensor(feats, dtype=dtype)
 
-def angle_and_torsion_edges(atoms: ase.Atoms, 
+def angle_and_torsion_edges(atoms: ase.Atoms,
                             bonds: List[Tuple[int, int, float]],
                             dtype: torch.dtype = TENSOR_PRECISION
                             ):
     '''
     Compute angle and torsion edges for bond graph. Edges connect bonds that share an atom (angle edges) or are separated by one bond (torsion edges).
-    Edge features:
-    - For angle edges: [1.0, 0.0, angle_value] where angle_value is the bond angle in radians.
-    - For torsion edges: [0.0, 1.0, torsion_value] where torsion_value is the dihedral angle in radians.
-    
+    Edge features (5 orthogonal columns: ``[is_angle, is_torsion, angle, cos_torsion, sin_torsion]``):
+    - For angle edges: ``[1.0, 0.0, angle_value, 0.0, 0.0]`` where ``angle_value`` is the bond angle in radians.
+    - For torsion edges: ``[0.0, 1.0, 0.0, cos(torsion), sin(torsion)]`` using continuous circular encoding without a ``±pi`` branch-cut discontinuity.
+
     Parameters
     ----------
     atoms : ase.Atoms
@@ -106,8 +109,8 @@ def angle_and_torsion_edges(atoms: ase.Atoms,
 
     Returns
     -------
-    Tuple[Tensor, Tensor, Tensor]
-        Edge index tensor, edge attribute tensor, and atom indices for angle/torsion edges.
+    Tuple[Tensor, Tensor, Dict[Tuple[int, int], int], List[List[int]], List[List[int]]]
+        Edge index tensor, 5-column edge attribute tensor, bond index map, and atom indices for angle/torsion edges.
     '''
     # Map bond (i,j) with i<j to bond index
     bond_index_map: Dict[Tuple[int, int], int] = {}
@@ -138,7 +141,7 @@ def angle_and_torsion_edges(atoms: ase.Atoms,
         for a_i in range(m):
             bi = bond_list[a_i]
             ai1, ai2, _ = bonds[bi]
-            other_i = ai1 if ai2 == shared_atom else ai2 
+            other_i = ai1 if ai2 == shared_atom else ai2
             for a_j in range(a_i + 1, m):
                 bj = bond_list[a_j]
                 aj1, aj2, _ = bonds[bj]
@@ -156,7 +159,7 @@ def angle_and_torsion_edges(atoms: ase.Atoms,
                 for s, t in [(bi, bj), (bj, bi)]:
                     edge_index_src.append(s)
                     edge_index_dst.append(t)
-                    edge_attr.append([1.0, 0.0, angle])
+                    edge_attr.append([1.0, 0.0, angle, 0.0, 0.0])
                     angle_atoms.append([other_i, shared_atom, other_j])
 
     # Torsion edges (bonds separated by exactly one bond: i-j and k-l with j-k bond existing)
@@ -170,7 +173,7 @@ def angle_and_torsion_edges(atoms: ase.Atoms,
     # Iterate central bond
     for (j, k, _) in bonds:
         lefts = [i for i in bonded_neighbors[j] if i != k]
-        rights = [l for l in bonded_neighbors[k] if l != j]
+        rights = [r_atom for r_atom in bonded_neighbors[k] if r_atom != j]
         if not lefts or not rights:
             continue
         for i in lefts:
@@ -178,24 +181,25 @@ def angle_and_torsion_edges(atoms: ase.Atoms,
             if (i, j) not in bond_index_map:
                 continue
             b_left = bond_index_map[(i, j)]
-            for l in rights:
-                if l in (i, j, k):
+            for r_atom in rights:
+                if r_atom in (i, j, k):
                     continue
-                if (k, l) not in bond_index_map:
+                if (k, r_atom) not in bond_index_map:
                     continue
-                b_right = bond_index_map[(k, l)]
-                # dihedral i-j-k-l
-                angle = dihedral(pos[i], pos[j], pos[k], pos[l])
-                # angle = 0.5 + math.cos(angle - 1.25) # Following https://doi.org/10.1073/pnas.1600917113
+                b_right = bond_index_map[(k, r_atom)]
+                # dihedral i-j-k-r_atom encoded continuously as (cos, sin)
+                angle = dihedral(pos[i], pos[j], pos[k], pos[r_atom])
+                cos_val = math.cos(angle)
+                sin_val = math.sin(angle)
                 for s, t in [(b_left, b_right), (b_right, b_left)]:
                     edge_index_src.append(s)
                     edge_index_dst.append(t)
-                    edge_attr.append([0.0, 1.0, angle])
-                    torsion_atoms.append([i, j, k, l])
+                    edge_attr.append([0.0, 1.0, 0.0, cos_val, sin_val])
+                    torsion_atoms.append([i, j, k, r_atom])
 
     if len(edge_index_src) == 0:
         edge_index = torch.empty((2, 0), dtype=torch.long)
-        edge_attr_t = torch.empty((0, 3), dtype=dtype)
+        edge_attr_t = torch.empty((0, 5), dtype=dtype)
     else:
         edge_index = torch.tensor([edge_index_src, edge_index_dst], dtype=torch.long)
         edge_attr_t = torch.tensor(edge_attr, dtype=dtype)
@@ -210,6 +214,235 @@ def assemble_bonds(atoms: ase.Atoms, bond_indices: List[Tuple[int, int]]) -> Lis
         dist = float(np.linalg.norm(pos[i] - pos[j]))
         bonds.append((i, j, dist))
     return bonds
+
+
+@functools.lru_cache(maxsize=64)
+def _get_bondgraph_topology_plan(
+    atomic_numbers: Tuple[int, ...],
+    bond_indices: Tuple[Tuple[int, int], ...],
+) -> Dict[str, np.ndarray]:
+    """
+    Precompute static bond, angle, and torsion atom-index arrays and directed
+    ``edge_index`` once per unique ``(atomic_numbers, bond_indices)`` topology.
+
+    Preserves the exact edge ordering of :func:`angle_and_torsion_edges`.
+
+    Parameters
+    ----------
+    atomic_numbers : tuple of int
+        Atomic numbers of all atoms in the molecule.
+    bond_indices : tuple of (int, int)
+        Ordered bond pairs ``(i, j)``.
+
+    Returns
+    -------
+    dict of str to numpy.ndarray
+        Cached index arrays used by :func:`compute_bondgraph_fast`.
+    """
+    n_atoms = len(atomic_numbers)
+    n_bonds = len(bond_indices)
+    bond_i = np.array([b[0] for b in bond_indices], dtype=np.int64)
+    bond_j = np.array([b[1] for b in bond_indices], dtype=np.int64)
+    z_arr = np.asarray(atomic_numbers, dtype=np.float64)
+    bond_z = (
+        np.stack([z_arr[bond_i], z_arr[bond_j]], axis=1)
+        if n_bonds > 0
+        else np.empty((0, 2), dtype=np.float64)
+    )
+
+    bond_index_map: Dict[Tuple[int, int], int] = {}
+    atom_to_bonds: Dict[int, List[int]] = {}
+    bonded_neighbors: Dict[int, List[int]] = {a: [] for a in range(n_atoms)}
+    for b_idx, (i, j) in enumerate(bond_indices):
+        bond_index_map[(i, j)] = b_idx
+        bond_index_map[(j, i)] = b_idx
+        atom_to_bonds.setdefault(i, []).append(b_idx)
+        atom_to_bonds.setdefault(j, []).append(b_idx)
+        bonded_neighbors[i].append(j)
+        bonded_neighbors[j].append(i)
+
+    edge_src: List[int] = []
+    edge_dst: List[int] = []
+    ang_other_i: List[int] = []
+    ang_shared: List[int] = []
+    ang_other_j: List[int] = []
+
+    for shared_atom, bond_list in atom_to_bonds.items():
+        m = len(bond_list)
+        if m < 2:
+            continue
+        for a_i in range(m):
+            bi = bond_list[a_i]
+            ai1, ai2 = bond_indices[bi]
+            other_i = ai1 if ai2 == shared_atom else ai2
+            for a_j in range(a_i + 1, m):
+                bj = bond_list[a_j]
+                aj1, aj2 = bond_indices[bj]
+                other_j = aj1 if aj2 == shared_atom else aj2
+                ang_other_i.append(other_i)
+                ang_shared.append(shared_atom)
+                ang_other_j.append(other_j)
+                edge_src.extend((bi, bj))
+                edge_dst.extend((bj, bi))
+
+    tor_i: List[int] = []
+    tor_j: List[int] = []
+    tor_k: List[int] = []
+    tor_l: List[int] = []
+
+    for j, k in bond_indices:
+        lefts = [i for i in bonded_neighbors[j] if i != k]
+        rights = [atom_l for atom_l in bonded_neighbors[k] if atom_l != j]
+        if not lefts or not rights:
+            continue
+        for i in lefts:
+            if (i, j) not in bond_index_map:
+                continue
+            b_left = bond_index_map[(i, j)]
+            for atom_l in rights:
+                if atom_l in (i, j, k):
+                    continue
+                if (k, atom_l) not in bond_index_map:
+                    continue
+                b_right = bond_index_map[(k, atom_l)]
+                tor_i.append(i)
+                tor_j.append(j)
+                tor_k.append(k)
+                tor_l.append(atom_l)
+                edge_src.extend((b_left, b_right))
+                edge_dst.extend((b_right, b_left))
+
+    edge_index = (
+        np.array([edge_src, edge_dst], dtype=np.int64)
+        if edge_src
+        else np.empty((2, 0), dtype=np.int64)
+    )
+
+    return {
+        "bond_i": bond_i,
+        "bond_j": bond_j,
+        "bond_z": bond_z,
+        "ang_other_i": np.array(ang_other_i, dtype=np.int64),
+        "ang_shared": np.array(ang_shared, dtype=np.int64),
+        "ang_other_j": np.array(ang_other_j, dtype=np.int64),
+        "tor_i": np.array(tor_i, dtype=np.int64),
+        "tor_j": np.array(tor_j, dtype=np.int64),
+        "tor_k": np.array(tor_k, dtype=np.int64),
+        "tor_l": np.array(tor_l, dtype=np.int64),
+        "edge_index": edge_index,
+    }
+
+
+def compute_bondgraph_fast(
+    atoms: ase.Atoms,
+    bond_indices: List[Tuple[int, int]],
+    dtype: torch.dtype = TENSOR_PRECISION,
+) -> Data:
+    """
+    Build a bond-graph PyG :class:`~torch_geometric.data.Data` object using a
+    cached topology plan and vectorized NumPy bond/angle/torsion math.
+
+    Produces numerically identical ``x``, ``edge_index``, and ``edge_attr``
+    tensors to :func:`assemble_bonds` + :func:`bond_node_features` +
+    :func:`angle_and_torsion_edges`, while avoiding per-frame Python graph
+    traversal overhead.
+
+    Parameters
+    ----------
+    atoms : ase.Atoms
+        Molecular structure with 3-D positions.
+    bond_indices : list of (int, int)
+        Ordered list of bonded atom index pairs.
+    dtype : torch.dtype, default ``TENSOR_PRECISION``
+        Floating-point dtype for node and edge feature tensors.
+
+    Returns
+    -------
+    torch_geometric.data.Data
+        Bond graph with ``x`` of shape ``(n_bonds, 3)``, ``edge_index`` of
+        shape ``(2, n_edges)``, ``edge_attr`` of shape ``(n_edges, 5)``, and
+        optional ``species_id``.
+    """
+    bonds_tuple = tuple((int(i), int(j)) for i, j in bond_indices)
+    z_tuple = tuple(int(z) for z in atoms.get_atomic_numbers())
+    plan = _get_bondgraph_topology_plan(z_tuple, bonds_tuple)
+
+    pos = np.asarray(atoms.get_positions(), dtype=np.float64)
+    n_bonds = len(bonds_tuple)
+
+    # Node features: [Z_i, Z_j, bond_length]
+    x_np = np.empty((n_bonds, 3), dtype=np.float64)
+    if n_bonds > 0:
+        x_np[:, :2] = plan["bond_z"]
+        x_np[:, 2] = np.linalg.norm(
+            pos[plan["bond_i"]] - pos[plan["bond_j"]], axis=1
+        )
+
+    n_ang = len(plan["ang_shared"])
+    n_tor = len(plan["tor_i"])
+    n_edges = 2 * n_ang + 2 * n_tor
+    edge_attr_np = np.zeros((n_edges, 5), dtype=np.float64)
+
+    # Angle edges: [1.0, 0.0, angle_rad, 0.0, 0.0]
+    if n_ang > 0:
+        v1 = pos[plan["ang_other_i"]] - pos[plan["ang_shared"]]
+        v2 = pos[plan["ang_other_j"]] - pos[plan["ang_shared"]]
+        n1 = np.linalg.norm(v1, axis=1)
+        n2 = np.linalg.norm(v2, axis=1)
+        denom = n1 * n2
+        if np.any(denom == 0.0):
+            # Degenerate zero-length bond fallback to exact scalar reference
+            bonds = assemble_bonds(atoms, list(bonds_tuple))
+            x = bond_node_features(atoms, bonds, dtype=dtype)
+            edge_index, edge_attr, _, _, _ = angle_and_torsion_edges(
+                atoms, bonds, dtype=dtype
+            )
+            data = Data(x=x, edge_index=edge_index, edge_attr=edge_attr)
+            if "species_id" in atoms.info:
+                data.species_id = torch.tensor(
+                    [int(atoms.info["species_id"])], dtype=torch.long
+                )
+            return data
+        cosang = np.clip(np.einsum("ij,ij->i", v1, v2) / denom, -1.0, 1.0)
+        angles = np.arccos(cosang)
+        ang_slice = edge_attr_np[: 2 * n_ang]
+        ang_slice[:, 0] = 1.0
+        ang_slice[0::2, 2] = angles
+        ang_slice[1::2, 2] = angles
+
+    # Torsion edges: [0.0, 1.0, 0.0, cos(dihedral), sin(dihedral)]
+    if n_tor > 0:
+        b0 = pos[plan["tor_i"]] - pos[plan["tor_j"]]
+        b1 = pos[plan["tor_k"]] - pos[plan["tor_j"]]
+        b2 = pos[plan["tor_l"]] - pos[plan["tor_k"]]
+        b1_norm = np.linalg.norm(b1, axis=1, keepdims=True)
+        zero_b1 = b1_norm[:, 0] == 0.0
+        safe_b1_norm = np.where(b1_norm == 0.0, 1.0, b1_norm)
+        b1n = b1 / safe_b1_norm
+        v = b0 - np.einsum("ij,ij->i", b0, b1n)[:, None] * b1n
+        w = b2 - np.einsum("ij,ij->i", b2, b1n)[:, None] * b1n
+        x_t = np.einsum("ij,ij->i", v, w)
+        y_t = np.einsum("ij,ij->i", np.cross(b1n, v), w)
+        dihed = np.where(zero_b1, 0.0, np.arctan2(y_t, x_t))
+        cos_t = np.cos(dihed)
+        sin_t = np.sin(dihed)
+        tor_slice = edge_attr_np[2 * n_ang :]
+        tor_slice[:, 1] = 1.0
+        tor_slice[0::2, 3] = cos_t
+        tor_slice[1::2, 3] = cos_t
+        tor_slice[0::2, 4] = sin_t
+        tor_slice[1::2, 4] = sin_t
+
+    data = Data(
+        x=torch.as_tensor(x_np, dtype=dtype),
+        edge_index=torch.from_numpy(plan["edge_index"].copy()),
+        edge_attr=torch.as_tensor(edge_attr_np, dtype=dtype),
+    )
+    if "species_id" in atoms.info:
+        data.species_id = torch.tensor(
+            [int(atoms.info["species_id"])], dtype=torch.long
+        )
+    return data
 
 def build_template_graph(
         atomic_numbers: List[int],
@@ -297,7 +530,7 @@ def build_template_graph(
         rmol = mol.GetMol()
         Chem.SanitizeMol(rmol, catchErrors=True)
         Chem.AssignAtomChiralTagsFromStructure(rmol)
-        
+
         # Analyze rings for ring count and in5/in6 flags
         for ring in rmol.GetRingInfo().AtomRings():
             size = len(ring)
@@ -400,17 +633,25 @@ def build_template_graph(
         if bond_lengths is not None:
             assert len(bond_lengths) == len(bond_indices), "bond_lengths length mismatch"
             bond_len_map = {(min(i, j), max(i, j)): d for (i, j), d in zip(bond_indices, bond_lengths)}
-            bond_lengths_fn = lambda i, j: bond_len_map.get((min(i, j), max(i, j)), 0.0)
+
+            def bond_lengths_fn(i: int, j: int) -> float:
+                return bond_len_map.get((min(i, j), max(i, j)), 0.0)
         else:
-            bond_lengths_fn = lambda i, j: float(Chem.GetPeriodicTable().GetRcovalent(int(Z[i])) \
-                + Chem.GetPeriodicTable().GetRcovalent(int(Z[j])))
-        
+            def bond_lengths_fn(i: int, j: int) -> float:
+                return float(
+                    Chem.GetPeriodicTable().GetRcovalent(int(Z[i]))
+                    + Chem.GetPeriodicTable().GetRcovalent(int(Z[j]))
+                )
+
         if bond_types is not None:
             assert len(bond_types) == len(bond_indices), "bond_types length mismatch"
             bond_type_map = {(min(i, j), max(i, j)): t for (i, j), t in zip(bond_indices, bond_types)}
-            bond_type_fn = lambda i, j: bond_type_map.get((min(i, j), max(i, j)), "single")
+
+            def bond_type_fn(i: int, j: int) -> str:
+                return bond_type_map.get((min(i, j), max(i, j)), "single")
         else:
-            bond_type_fn = lambda i, j: "single"
+            def bond_type_fn(i: int, j: int) -> str:
+                return "single"
 
         # Add direct bond edges (for distance, we use sum of covalent radii)
         for (i, j) in bond_set:
@@ -441,10 +682,10 @@ def build_template_graph(
                                     new_frontier.append(v)
                     frontier = new_frontier
                 for target, hops in visited.items():
-                    if target == start or hops == 0:
+                    if target <= start or hops == 0:
                         continue
                     a, b = (start, target)
-                    if (min(a, b), max(a, b)) in bond_set:
+                    if (a, b) in bond_set:
                         continue  # already direct edge
                     # add virtual edge both directions
                     dist = bond_lengths_fn(a, b)

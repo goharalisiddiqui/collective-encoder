@@ -9,8 +9,11 @@ All test plotters must inherit from `BaseTestPlotter` in `base.py`.
 ### `BaseTestPlotter`
 
 Inherits from `CEModule`. Subclasses implement:
-- `add_batch(self, inp, latent, output, labels, meta)` (or `collect_data` / `plot`): Accumulates batch predictions, latent representations, and ground-truth labels during the test loop.
-- `finish(self)` / `plot(self)`: Executed at the end of testing to compute metrics and write plots to `self.output_dir`.
+- `start(self)`: Resets internal batch buffers and metrics before a new test run.
+- `add_batch(self, inp, latent, output, labels, meta)`: Buffers batch predictions, latent representations, and ground-truth labels in lists for $O(N)$ concatenation during `finish()`.
+- `finish(self)` / `plot(self)`: Concatenates collected batches once and computes metrics/plots written to `self.output_dir`.
+
+Disentanglement metrics (`BaseDisentanglementMetric` subclasses and `DisentanglementPlotter`) collect `["labels", "latent", "meta"]` (avoiding unnecessary input-data buffering for graph models like `BGE`), preserve configuration attributes across repeated `plot()` calls, and support an optional `seed` argument for deterministic RNG reproducibility and lazy subdirectory creation.
 
 ## Registration & Resolution
 
@@ -28,9 +31,8 @@ Test plotters are registered under the `"testplotters"` kind in [`__init__.py`](
 | Registry Key | Class | Description |
 | :--- | :--- | :--- |
 | `SimplePlotter` | `SimplePlotter` | Generic 1D and 2D scatter plots of latent variables and reconstructions vs. ground-truth labels. |
-| `ALA2plotter` | `ALA2plotter` | Alanine dipeptide ($\phi/\psi$ Ramachandran) specialized evaluation plotter. |
-| `LatentCorrelationsPlotter` | `LatentCorrelationsPlotter` | Computes and plots correlation matrices between latent dimensions and physical labels. |
-| `DisentanglementPlotter` | `DisentanglementPlotter` | Evaluates a suite of formal disentanglement metrics on the learned latent space. |
+| `LatentCorrelationsPlotter` | `LatentCorrelationsPlotter` | Computes and plots correlation matrices between latent dimensions and physical labels (exposes scalar float summary metrics via `get_metrics()`; supports `use_mu_latent` to evaluate posterior means for probabilistic models). |
+| `DisentanglementPlotter` | `DisentanglementPlotter` | Evaluates a suite of formal disentanglement metrics on the learned latent space (supports `use_mu_latent` to evaluate posterior means for probabilistic models). |
 | `DisentanglementBetaMetric` | `DisentanglementBetaMetric` | $\beta$-VAE disentanglement score. |
 | `DisentanglementFactorMetric` | `DisentanglementFactorMetric` | FactorVAE disentanglement score. |
 | `DisentanglementDCIMetric` | `DisentanglementDCIMetric` | DCI (Disentanglement, Completeness, Informativeness) metric. |

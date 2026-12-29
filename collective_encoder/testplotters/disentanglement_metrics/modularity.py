@@ -1,13 +1,15 @@
 import os
-from typing import Dict, List, Tuple, Union, Optional, Any
+from typing import Dict, List
 
 import numpy as np
-import matplotlib.pyplot as plt
 from sklearn.linear_model import Ridge
 from sklearn.metrics import r2_score
 from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import StandardScaler
 
-from collective_encoder.testplotters.disentanglement_metrics.base import BaseDisentanglementMetric
+from collective_encoder.testplotters.disentanglement_metrics.base import (
+    BaseDisentanglementMetric,
+)
 
 
 class DisentanglementModularityMetric(BaseDisentanglementMetric):
@@ -24,7 +26,7 @@ class DisentanglementModularityMetric(BaseDisentanglementMetric):
        - For dimension i, find the factor with maximum mutual information:
          k_i* = argmax_k I(z_i; v_k), with peak value \mu_i* = I(z_i; v_{k_i*}).
        - Compute the modularity score for dimension i:
-         M_i = \sum_{k \ne k_i*} (1 - I(z_i; v_k) / \mu_i*)^2 / (K - 1)  (if \mu_i* > 0, else 0).
+         M_i = 1 - \sum_{k \ne k_i*} (I(z_i; v_k) / \mu_i*)^2 / (K - 1)  (if \mu_i* > 0, else 0).
     3. Overall Modularity Score:
        M = (1 / D) \sum_{i=1}^D M_i \in [0, 1].
     4. Explicitness:
@@ -58,10 +60,11 @@ class DisentanglementModularityMetric(BaseDisentanglementMetric):
         num_models = max(1, int(getattr(self, "num_models", 10)))
         conf_level = float(getattr(self, "confidence_interval", 0.95))
         subsample_ratio = float(getattr(self, "subsample_ratio", 0.8))
+        test_split_ratio = float(getattr(self, "test_split", 0.3))
         eval_explicitness = bool(getattr(self, "compute_explicitness", True))
 
-        rng = np.random.default_rng()
-        subsample_size = max(10, int(num_samples * subsample_ratio))
+        rng = self._get_rng()
+        subsample_size = min(num_samples, max(2, int(num_samples * subsample_ratio)))
 
         all_modularity_scores = []
         all_explicitness_scores = []
@@ -91,8 +94,8 @@ class DisentanglementModularityMetric(BaseDisentanglementMetric):
 
                 if mu_star > 1e-12 and num_factors > 1:
                     other_factors = [k for k in range(num_factors) if k != k_star]
-                    squared_devs = (1.0 - mi_d[other_factors] / mu_star) ** 2
-                    mod_d = float(np.sum(squared_devs) / (num_factors - 1))
+                    squared_ratios = (mi_d[other_factors] / mu_star) ** 2
+                    mod_d = 1.0 - float(np.sum(squared_ratios) / (num_factors - 1))
                 else:
                     mod_d = 0.0
 
@@ -107,14 +110,17 @@ class DisentanglementModularityMetric(BaseDisentanglementMetric):
                 z_tr, z_te, y_tr, y_te = train_test_split(
                     z_sub,
                     factor_matrix[sub_idx],
-                    test_size=0.3,
-                    random_state=rng.integers(0, 2**31 - 1),
+                    test_size=test_split_ratio,
+                    random_state=int(rng.integers(0, 2**31 - 1)),
                 )
+                scaler = StandardScaler()
+                z_tr_scaled = scaler.fit_transform(z_tr)
+                z_te_scaled = scaler.transform(z_te)
                 r2_scores = []
                 for k in range(num_factors):
                     reg = Ridge(alpha=1.0)
-                    reg.fit(z_tr, y_tr[:, k])
-                    y_pred = reg.predict(z_te)
+                    reg.fit(z_tr_scaled, y_tr[:, k])
+                    y_pred = reg.predict(z_te_scaled)
                     r2_scores.append(max(0.0, float(r2_score(y_te[:, k], y_pred))))
                 all_explicitness_scores.append(float(np.mean(r2_scores)))
 
@@ -152,6 +158,7 @@ class DisentanglementModularityMetric(BaseDisentanglementMetric):
         self.log_result_msg("=" * 60)
 
         # Save data files in data/
+        self._ensure_data_dir()
         np.save(os.path.join(self.data_dir, "modularity_scores.npy"), np.array(all_modularity_scores))
         if eval_explicitness:
             np.save(os.path.join(self.data_dir, "explicitness_scores.npy"), np.array(all_explicitness_scores))
@@ -187,7 +194,7 @@ class DisentanglementModularityMetric(BaseDisentanglementMetric):
                 col_names=factor_names,
                 xlabel="Generative Factor",
                 ylabel="Latent Dimension",
-                title=f"Mutual Information Matrix I(z_i; v_k)\n(Overall Modularity: {mod_stats['mean']:.3f} ± {mod_stats['ci']:.3f} 95% CI)",
+                title=f"Mutual Information Matrix I(z_i; v_k)\n(Overall Modularity: {mod_stats['mean']:.3f} ± {mod_stats['ci']:.3f} {conf_pct}% CI)",
                 image_name="modularity_matrix",
                 cbar_label="Mutual Information (nats)",
                 cmap="PuBu",

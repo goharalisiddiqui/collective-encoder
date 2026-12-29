@@ -1,4 +1,4 @@
-from typing import Dict, Any
+from typing import Any, Dict
 
 from collective_encoder.models.neural_nets.ae_base import AEBase
 from collective_encoder.models.neural_nets.modules.simple_nn import SimpleNN
@@ -24,12 +24,12 @@ class AE(AEBase):
         super().__init__(args=args, **kwargs)
 
     def init_network(self) -> None:
-        self.encoder_net = SimpleNN(layers=self.encoder_network, 
+        self.encoder_net = SimpleNN(layers=self.encoder_network,
                                     batch_norm=self.batch_norm,
                                     activation=self.activation,
                                     activation_args=self.activation_args)
-        self.decoder_net = SimpleNN(layers=self.decoder_network, 
-                                    batch_norm=self.batch_norm, 
+        self.decoder_net = SimpleNN(layers=self.decoder_network,
+                                    batch_norm=self.batch_norm,
                                     activation=self.activation,
                                     activation_args=self.activation_args)
 

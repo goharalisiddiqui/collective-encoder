@@ -1,5 +1,6 @@
 import itertools
 from typing import Any, Dict, List, Optional, Union
+
 import numpy as np
 
 from .base import BaseLabeler
@@ -51,6 +52,8 @@ class FromExternalLabeler(BaseLabeler):
         super().__init__(args=args, **kwargs)
 
         self.dataset = dataset
+        if self.dataset is None:
+            self.raise_error("'dataset' must be provided and cannot be None.")
 
         if isinstance(self.keys, str):
             self.keys = [self.keys]
@@ -115,8 +118,10 @@ class FromExternalLabeler(BaseLabeler):
             array of extracted values.
         """
         key = self.get_default_label_name()
-        if isinstance(indices, (int, np.integer)):
-            indices = [indices]
+        if indices is None:
+            self.raise_error("Frame indices must be provided to FromExternalLabeler.compute().")
+        elif isinstance(indices, (int, np.integer)):
+            indices = [int(indices)]
         n_samples = len(indices)
         blocks = []
         for k in self.keys:

@@ -2,17 +2,29 @@
 
 import logging
 import os
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional
 
 import numpy as np
 
 from collective_encoder.testplotters.base import BaseTestPlotter
-from collective_encoder.testplotters.disentanglement_metrics.beta import DisentanglementBetaMetric
-from collective_encoder.testplotters.disentanglement_metrics.factor import DisentanglementFactorMetric
-from collective_encoder.testplotters.disentanglement_metrics.dci import DisentanglementDCIMetric
-from collective_encoder.testplotters.disentanglement_metrics.mig import DisentanglementMIGMetric
-from collective_encoder.testplotters.disentanglement_metrics.sap import DisentanglementSAPMetric
-from collective_encoder.testplotters.disentanglement_metrics.modularity import DisentanglementModularityMetric
+from collective_encoder.testplotters.disentanglement_metrics.beta import (
+    DisentanglementBetaMetric,
+)
+from collective_encoder.testplotters.disentanglement_metrics.dci import (
+    DisentanglementDCIMetric,
+)
+from collective_encoder.testplotters.disentanglement_metrics.factor import (
+    DisentanglementFactorMetric,
+)
+from collective_encoder.testplotters.disentanglement_metrics.mig import (
+    DisentanglementMIGMetric,
+)
+from collective_encoder.testplotters.disentanglement_metrics.modularity import (
+    DisentanglementModularityMetric,
+)
+from collective_encoder.testplotters.disentanglement_metrics.sap import (
+    DisentanglementSAPMetric,
+)
 
 _log = logging.getLogger(__name__)
 
@@ -82,10 +94,12 @@ class DisentanglementPlotter(BaseTestPlotter):
         'metrics': ["beta", "factor", "dci", "mig", "sap", "modularity"],
         'generative_factors': None,
         'latent_dimensions': None,
+        'use_mu_latent': False,
         'confidence_interval': 0.95,
-        'confidence_level': 0.95,
+        'confidence_level': None,
         'num_models': 10,
         'test_split': 0.3,
+        'seed': None,
         'factor_tolerances': 0.05,
         'variation_threshold': 0.1,
         'min_samples_warning': 200,
@@ -99,14 +113,41 @@ class DisentanglementPlotter(BaseTestPlotter):
     })
 
     def collection_list(self) -> List[str]:
-        return ["data", "labels", "latent", "meta"]
+        return ["labels", "latent", "meta"]
 
     def plot(self, data, latent, pred, labels, meta) -> None:
+        # 0. Optionally auto-select posterior mean mu_latent for probabilistic models
+        #    without mutating self.meta_selection or self.latent_dimensions in place.
+        orig_meta_sel = getattr(self, "meta_selection", None)
+        orig_latent_dims = getattr(self, "latent_dimensions", None)
+        eff_meta_sel = (
+            dict(orig_meta_sel)
+            if isinstance(orig_meta_sel, dict)
+            else orig_meta_sel
+        )
+        eff_latent_dims = orig_latent_dims
+
+        if (
+            getattr(self, "use_mu_latent", False)
+            and isinstance(meta, dict)
+            and "mu_latent" in meta
+        ):
+            mu_arr = np.asarray(meta["mu_latent"])
+            n_mu_dims = mu_arr.shape[1] if mu_arr.ndim > 1 else 1
+            if not eff_meta_sel:
+                eff_meta_sel = {
+                    f"LD_{i + 1}_mean": ["mu_latent", i] for i in range(n_mu_dims)
+                }
+            if eff_latent_dims is None:
+                eff_latent_dims = list(eff_meta_sel.keys())
+
         # 1. Automatically resolve generative factors if not specified
         factors = self._resolve_factors(labels=labels, meta=meta)
 
         # 2. Automatically resolve latent dimensions if not specified
-        l_dims = self._resolve_latent_dims(latent=latent, meta=meta)
+        l_dims = self._resolve_latent_dims(
+            latent=latent, meta=meta, latent_dimensions=eff_latent_dims
+        )
 
         # 3. Determine prefix name and which metrics to execute
         name = getattr(self, "name", None)
@@ -134,6 +175,9 @@ class DisentanglementPlotter(BaseTestPlotter):
 
         summary_results: Dict[str, Dict[str, Any]] = {}
 
+        raw_label_keys = set(labels.keys()) if isinstance(labels, dict) else None
+        raw_latent_keys = set(latent.keys()) if isinstance(latent, dict) else None
+
         # 4. Execute each metric
         for m_key in selected_metrics:
             if m_key not in _METRIC_MAP:
@@ -141,16 +185,31 @@ class DisentanglementPlotter(BaseTestPlotter):
                 continue
 
             metric_cls = _METRIC_MAP[m_key]
-            sub_args = self._build_sub_metric_args(m_key, metric_cls, factors, l_dims)
-            
+            sub_args = self._build_sub_metric_args(
+                m_key,
+                metric_cls,
+                factors,
+                l_dims,
+                raw_label_keys=raw_label_keys,
+                raw_latent_keys=raw_latent_keys,
+                meta_selection=eff_meta_sel,
+            )
+
             try:
                 sub_plotter = metric_cls(args=sub_args, run_dir=self.run_dir)
-                sub_plotter.outpath = os.path.join(self.outpath, m_key)
-                os.makedirs(sub_plotter.outpath, exist_ok=True)
+                default_sub_dir = sub_plotter.outpath
+                target_sub_dir = os.path.join(self.outpath, m_key)
+                sub_plotter.outpath = target_sub_dir
+                sub_plotter.output_dir = target_sub_dir
+                sub_plotter.run_dir = target_sub_dir
                 if hasattr(sub_plotter, "data_dir"):
-                    sub_plotter.data_dir = os.path.join(sub_plotter.outpath, "data")
-                    os.makedirs(sub_plotter.data_dir, exist_ok=True)
-                sub_plotter.results_file = os.path.join(sub_plotter.outpath, "results.txt")
+                    sub_plotter.data_dir = os.path.join(target_sub_dir, "data")
+                sub_plotter.results_file = os.path.join(target_sub_dir, "results.txt")
+                if default_sub_dir != target_sub_dir and os.path.isdir(default_sub_dir):
+                    try:
+                        os.rmdir(default_sub_dir)
+                    except OSError:
+                        pass
 
                 sub_plotter.plot(data=data, latent=latent, pred=pred, labels=labels, meta=meta)
 
@@ -222,7 +281,12 @@ class DisentanglementPlotter(BaseTestPlotter):
 
         return []
 
-    def _resolve_latent_dims(self, latent: Any, meta: Any) -> List[str]:
+    def _resolve_latent_dims(
+        self,
+        latent: Any,
+        meta: Any,
+        latent_dimensions: Optional[Any] = None,
+    ) -> List[str]:
         """
         Auto-discovers all available latent dimensions if not explicitly specified.
 
@@ -232,14 +296,21 @@ class DisentanglementPlotter(BaseTestPlotter):
             Accumulated latent encodings.
         meta : dict
             Accumulated metadata.
+        latent_dimensions : str or sequence of str, optional
+            Explicit latent dimension override for the current ``plot()`` call;
+            falls back to ``self.latent_dimensions`` when ``None``.
 
         Returns
         -------
         list of str
             List of identified latent dimension names.
         """
-        if getattr(self, "latent_dimensions", None) is not None:
-            ld = self.latent_dimensions
+        ld = (
+            latent_dimensions
+            if latent_dimensions is not None
+            else getattr(self, "latent_dimensions", None)
+        )
+        if ld is not None:
             if isinstance(ld, str):
                 return [d.strip() for d in ld.split(":") if d.strip()]
             elif isinstance(ld, (list, tuple)):
@@ -263,6 +334,9 @@ class DisentanglementPlotter(BaseTestPlotter):
         metric_cls: Any,
         factors: List[str],
         l_dims: List[str],
+        raw_label_keys: Optional[set] = None,
+        raw_latent_keys: Optional[set] = None,
+        meta_selection: Optional[Any] = None,
     ) -> Dict[str, Any]:
         """
         Builds the argument dictionary for an individual sub-metric.
@@ -271,24 +345,75 @@ class DisentanglementPlotter(BaseTestPlotter):
           2. Top-level shared argument: `<param>` (e.g. `confidence_interval`)
           3. Metric class default value.
         """
+        user_labels_sel = getattr(self, "labels_selection", None)
+        user_latents_sel = getattr(self, "latents_selection", None)
+        eff_meta_sel = (
+            meta_selection
+            if meta_selection is not None
+            else getattr(self, "meta_selection", None)
+        )
+        transformed_vals = getattr(self, "transformed_values", None)
+        transformed_keys = (
+            set(transformed_vals.keys()) if isinstance(transformed_vals, dict) else set()
+        )
         sub_args: Dict[str, Any] = {
-            "labels_selection": getattr(self, "labels_selection", {}) or {},
-            "latents_selection": getattr(self, "latents_selection", {}) or {},
-            "meta_selection": getattr(self, "meta_selection", None),
-            "transformed_values": getattr(self, "transformed_values", None),
+            "labels_selection": dict(user_labels_sel or {}),
+            "latents_selection": dict(user_latents_sel or {}),
+            "meta_selection": (
+                dict(eff_meta_sel)
+                if isinstance(eff_meta_sel, dict)
+                else eff_meta_sel
+            ),
+            "transformed_values": transformed_vals,
             "generative_factors": factors if factors else None,
             "latent_dimensions": l_dims if l_dims else None,
         }
         raw_args = getattr(self, "args", {}) or {}
 
+        meta_sel = sub_args["meta_selection"] if isinstance(sub_args["meta_selection"], dict) else {}
+        if user_latents_sel is None and transformed_keys and raw_latent_keys:
+            for raw_k in raw_latent_keys:
+                if raw_k not in sub_args["latents_selection"]:
+                    sub_args["latents_selection"][raw_k] = raw_k
+
         for i, elem in enumerate(l_dims):
-            if elem not in sub_args["latents_selection"]:
-                sub_args["latents_selection"][elem] = i
-        
-        for i, elem in enumerate(factors):
-            if elem not in sub_args["labels_selection"]:
-                sub_args["labels_selection"][elem] = elem
-                
+            if (
+                elem in sub_args["latents_selection"]
+                or elem in meta_sel
+                or elem in transformed_keys
+            ):
+                continue
+            if raw_latent_keys is not None:
+                if elem in raw_latent_keys:
+                    sub_args["latents_selection"][elem] = elem
+            else:
+                col_idx = i
+                if isinstance(elem, str) and elem.startswith("LD_"):
+                    suffix = elem[3:]
+                    if suffix.isdigit() and int(suffix) >= 1:
+                        col_idx = int(suffix) - 1
+                sub_args["latents_selection"][elem] = col_idx
+        if not sub_args["latents_selection"]:
+            sub_args["latents_selection"] = None
+
+        # Ensure raw inputs required by transformed_values are available in vals
+        # when the user did not supply an explicit labels_selection mapping.
+        if user_labels_sel is None and transformed_keys and raw_label_keys:
+            for raw_k in raw_label_keys:
+                if raw_k not in sub_args["labels_selection"]:
+                    sub_args["labels_selection"][raw_k] = raw_k
+
+        # Do not inject keys produced by transformed_values (or absent from raw labels)
+        # into labels_selection, which runs before add_transformed().
+        for elem in factors:
+            if elem in transformed_keys or elem in sub_args["labels_selection"]:
+                continue
+            if raw_label_keys is not None and elem not in raw_label_keys:
+                continue
+            sub_args["labels_selection"][elem] = elem
+        if not sub_args["labels_selection"]:
+            sub_args["labels_selection"] = None
+
         # Inspect all optional args defined on the target metric class
         class_optional_args = getattr(metric_cls, "_OPTIONAL_ARGS", {})
 
@@ -308,12 +433,12 @@ class DisentanglementPlotter(BaseTestPlotter):
             else:
                 sub_args[param_key] = default_val
 
-        # Support confidence_level as alias for confidence_interval
-        if f"{m_name}_confidence_level" in raw_args:
+        # Support confidence_level as explicit alias for confidence_interval
+        if raw_args.get(f"{m_name}_confidence_level") is not None:
             sub_args["confidence_interval"] = raw_args[f"{m_name}_confidence_level"]
-        elif "confidence_level" in raw_args:
+        elif raw_args.get("confidence_level") is not None:
             sub_args["confidence_interval"] = raw_args["confidence_level"]
-            
+
         return sub_args
 
     def _write_unified_summary(

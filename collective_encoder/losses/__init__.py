@@ -7,7 +7,8 @@ Kullback-Leibler divergences for variational formulations.
 """
 
 
-from collective_encoder.common.registry import define_kind, register, lazy_exports
+from collective_encoder.common.registry import define_kind, lazy_exports, register
+
 from .base import CELossBase
 
 define_kind("losses", CELossBase)
@@ -19,9 +20,9 @@ _BUILTINS = {
     "CELossMSEDict": ("collective_encoder.losses.mse_dict", "CELossMSEDict"),
     "CELossSteric": ("collective_encoder.losses.steric", "CELossSteric"),
     "CELossBondDeviation": ("collective_encoder.losses.bond_deviation", "CELossBondDeviation"),
-    "CELossKLDFlow": ("collective_encoder.losses.kld_flow", "CELossKLDFlow"),
     "CELossKLDGaussianMixture": ("collective_encoder.losses.kld_gaussian_mixture", "CELossKLDGaussianMixture"),
     "CELossKLDUniformGaussian": ("collective_encoder.losses.kld_uniform_gaussian", "CELossKLDUniformGaussian"),
+    "CELossDeepTICA": ("collective_encoder.losses.deep_tica", "CELossDeepTICA"),
 }
 
 for _name, (_source, _attr) in _BUILTINS.items():

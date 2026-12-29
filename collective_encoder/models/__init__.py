@@ -8,9 +8,10 @@ statistical methods (PCA, TICA, ICA).
 """
 
 
-from collective_encoder.common.registry import define_kind, register, lazy_exports
-from .base import CEModelBase
+from collective_encoder.common.registry import define_kind, lazy_exports, register
+
 from .analytical_base import CEAnalyticalModelBase
+from .base import CEModelBase
 
 define_kind("models", CEModelBase)
 
@@ -22,6 +23,8 @@ _BUILTINS = {
     "DVAE": ("collective_encoder.models.neural_nets.dvae_net", "DVAE"),
     "sDVAE": ("collective_encoder.models.neural_nets.dvae_net", "sDVAE"),
     "EDVAE": ("collective_encoder.models.neural_nets.edvae_net", "EDVAE"),
+    "DeepTICA": ("collective_encoder.models.neural_nets.deep_tica", "DeepTICA"),
+    "VDeepTICA": ("collective_encoder.models.neural_nets.deep_tica", "VDeepTICA"),
     "BGE": ("collective_encoder.models.neural_nets.bge", "BondGraphEncoderDecoder"),
     "PCA": ("collective_encoder.models.pca_model", "PCAModel"),
     "PCAEncoder": ("collective_encoder.models.pca_model", "PCAModel"),

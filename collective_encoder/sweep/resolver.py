@@ -2,7 +2,7 @@
 
 import copy
 import re
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, Tuple
 
 
 class ConfigResolver:
@@ -18,12 +18,18 @@ class ConfigResolver:
         "hidden_layers",
         "beta",
         "kld_max_value",
+        "kld_end_value",
+        "kld_end_epoch",
+        "capacity_mode",
+        "seed",
         "lr",
         "learning_rate",
         "lrate",
         "weight_decay",
         "batch_size",
         "val_batch_size",
+        "lag",
+        "symmetric_lag",
     }
 
     @classmethod
@@ -83,6 +89,13 @@ class ConfigResolver:
                     if strict:
                         raise KeyError("Key '" + name + "' not found in config.")
                     current[name] = []
+                if idx >= len(current[name]):
+                    if strict:
+                        raise IndexError(
+                            f"Index {idx} out of range for list '{name}' of length {len(current[name])}"
+                        )
+                    while len(current[name]) <= idx:
+                        current[name].append({})
                 current = current[name][idx]
             else:
                 if part not in current or not isinstance(current[part], dict):
@@ -114,6 +127,17 @@ class ConfigResolver:
         else:
             current[terminal_part] = cls._coerce_value(value)
 
+    @staticmethod
+    def _get_or_create_model_args(config: Dict[str, Any]) -> Dict[str, Any]:
+        """Return existing ``model_args`` when used without ``network_args``, else ``network_args``."""
+        if "model_args" in config and "network_args" not in config:
+            if config["model_args"] is None:
+                config["model_args"] = {}
+            return config["model_args"]
+        if config.get("network_args") is None:
+            config["network_args"] = {}
+        return config["network_args"]
+
     @classmethod
     def _apply_domain_adapters(
         cls, config: Dict[str, Any], overrides: Dict[str, Any]
@@ -122,12 +146,15 @@ class ConfigResolver:
         # Latent dimension adaptation
         if "latent_dim" in overrides or "bottleneck_dim" in overrides:
             ld = int(overrides.get("latent_dim", overrides.get("bottleneck_dim")))
-            net_args = config.setdefault("network_args", {})
+            net_args = cls._get_or_create_model_args(config)
+            updated_network = False
             if "network" in net_args and isinstance(net_args["network"], list) and len(net_args["network"]) > 0:
                 net_args["network"] = list(net_args["network"][:-1]) + [ld]
+                updated_network = True
             if "encoder_network" in net_args and isinstance(net_args["encoder_network"], list) and len(net_args["encoder_network"]) > 0:
                 net_args["encoder_network"] = list(net_args["encoder_network"][:-1]) + [ld]
-            if "latent_dim" in net_args:
+                updated_network = True
+            if "latent_dim" in net_args or not updated_network:
                 net_args["latent_dim"] = ld
 
         # Hidden layers adaptation
@@ -137,7 +164,7 @@ class ConfigResolver:
                 hidden = [int(x.strip("[] ")) for x in hidden.split(",") if x.strip("[] ")]
             elif isinstance(hidden, (tuple, list)):
                 hidden = [int(x) for x in hidden]
-            net_args = config.setdefault("network_args", {})
+            net_args = cls._get_or_create_model_args(config)
             if "network" in net_args and isinstance(net_args["network"], list) and len(net_args["network"]) > 0:
                 current_ld = net_args["network"][-1]
                 net_args["network"] = hidden + [current_ld]
@@ -147,13 +174,34 @@ class ConfigResolver:
 
         # Beta for VAE / sDVAE
         if "beta" in overrides:
-            config.setdefault("network_args", {})["beta"] = float(overrides["beta"])
+            cls._get_or_create_model_args(config)["beta"] = float(overrides["beta"])
 
-        # KLD capacity schedule value
+        # KLD capacity schedule value (Fixed) and linear ramp endpoints (Linear)
         if "kld_max_value" in overrides:
-            kld_args = config.setdefault("network_args", {}).setdefault("kld_args", {})
+            net_args = cls._get_or_create_model_args(config)
+            kld_args = net_args.setdefault("kld_args", {})
             kld_sched = kld_args.setdefault("kld_max_scheduler_args", {})
             kld_sched["value"] = float(overrides["kld_max_value"])
+        if "kld_end_value" in overrides:
+            net_args = cls._get_or_create_model_args(config)
+            kld_args = net_args.setdefault("kld_args", {})
+            kld_sched = kld_args.setdefault("kld_max_scheduler_args", {})
+            kld_sched["end_value"] = float(overrides["kld_end_value"])
+        if "kld_end_epoch" in overrides:
+            net_args = cls._get_or_create_model_args(config)
+            kld_args = net_args.setdefault("kld_args", {})
+            kld_sched = kld_args.setdefault("kld_max_scheduler_args", {})
+            kld_sched["end_epoch"] = int(overrides["kld_end_epoch"])
+
+        # KLD capacity mode ('hinge', 'burgess', 'free_bits')
+        if "capacity_mode" in overrides:
+            net_args = cls._get_or_create_model_args(config)
+            kld_args = net_args.setdefault("kld_args", {})
+            kld_args["capacity_mode"] = str(overrides["capacity_mode"])
+
+        # Global random seed
+        if "seed" in overrides:
+            config["seed"] = int(overrides["seed"])
 
         # Learning rate
         if "lr" in overrides:
@@ -167,11 +215,22 @@ class ConfigResolver:
         if "weight_decay" in overrides:
             config["weight_decay"] = float(overrides["weight_decay"])
 
-        # Batch sizes
+        # Batch sizes & time-lag settings
         if "batch_size" in overrides:
             config.setdefault("datamodule_args", {})["batch_size"] = int(overrides["batch_size"])
         if "val_batch_size" in overrides:
             config.setdefault("datamodule_args", {})["val_batch_size"] = int(overrides["val_batch_size"])
+        if "lag" in overrides:
+            lag_val = int(overrides["lag"])
+            mtype = str(config.get("model_type", config.get("network_type", ""))).upper()
+            if mtype == "TICA":
+                cls._get_or_create_model_args(config)["lag"] = lag_val
+            else:
+                config.setdefault("datamodule_args", {})["lag"] = lag_val
+        if "symmetric_lag" in overrides:
+            config.setdefault("datamodule_args", {})["symmetric_lag"] = bool(
+                cls._coerce_value(overrides["symmetric_lag"])
+            )
 
     @staticmethod
     def _coerce_value(value: Any) -> Any:
@@ -201,7 +260,7 @@ class ConfigResolver:
     def diff(cls, base: Dict[str, Any], resolved: Dict[str, Any], prefix: str = "") -> Dict[str, Tuple[Any, Any]]:
         """
         Computes differences between base and resolved dictionaries.
-        
+
         Parameters
         ----------
         base : dict

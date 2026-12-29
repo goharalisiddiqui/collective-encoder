@@ -24,22 +24,23 @@ class CEMetricMAEDict(CEMetricBase):
         Additional keyword arguments.
     """
     _IDENTIFIER = "CEMetricMAEDict"
+    _REQUIRES_OUTPUT = True
     _REQUIRED_ARGS = ['keys']
     _OPTIONAL_ARGS = {
         'reduction': 'mean',
         'accumulation': 'sum',
     }
-    
-    def calculate(self, 
-                inp: torch.Tensor, 
-                latent: torch.Tensor, 
+
+    def calculate(self,
+                inp: torch.Tensor,
+                latent: torch.Tensor,
                 output: dict,
                 labels: dict,
                 meta: Dict[str, torch.Tensor],
                 ) -> Tuple[torch.Tensor, Dict[str, torch.Tensor]]:
         """
         Compute the dictionary MAE metric.
-        
+
         Parameters
         ----------
         inp : torch.Tensor
@@ -63,22 +64,22 @@ class CEMetricMAEDict(CEMetricBase):
             out_t = output[key]
             lbl_t = labels[key]
             if lbl_t.numel() == 0:
-                mae[key + '_mae'] = torch.tensor(0.0, device=out_t.device)
-            elif torch.isnan(lbl_t).any() or torch.isnan(out_t).any():
-                valid = ~torch.isnan(lbl_t) & ~torch.isnan(out_t)
+                mae[key + '_mae'] = torch.tensor(0.0, device=out_t.device, dtype=out_t.dtype)
+            elif torch.isnan(lbl_t).any():
+                valid = ~torch.isnan(lbl_t)
                 if valid.any():
                     mae[key + '_mae'] = F.l1_loss(out_t[valid], lbl_t[valid], reduction=self.reduction)
                 else:
-                    mae[key + '_mae'] = torch.tensor(0.0, device=out_t.device)
+                    mae[key + '_mae'] = torch.tensor(0.0, device=out_t.device, dtype=out_t.dtype)
             else:
                 mae[key + '_mae'] = F.l1_loss(out_t, lbl_t, reduction=self.reduction)
-        
+
         if self.accumulation == 'sum':
             mae_acc = sum(mae.values())
         elif self.accumulation == 'mean':
             mae_acc = sum(mae.values())/len(mae)
         else:
             self.raise_error(f"Accumulation type '{self.accumulation}' is not recognized.")
-            
+
         return mae_acc, mae
 

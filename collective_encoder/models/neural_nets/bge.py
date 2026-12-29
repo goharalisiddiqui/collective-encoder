@@ -1,17 +1,17 @@
-from typing import Any, Dict
+from typing import Any, Dict, List
 
 import torch
 from torch import nn
 
-from collective_encoder.models.neural_nets.base import CENetBase
-from .modules.graph_encoder import BondGraphEncoder
-from .modules.graph_decoder import BondGraphDecoder
-
-from collective_encoder.losses.mse_dict import CELossMSEDict
 from collective_encoder.losses.latent import CELossLatent
+from collective_encoder.losses.mse_dict import CELossMSEDict
 from collective_encoder.metrics.mae_dict import CEMetricMAEDict
-
+from collective_encoder.models.neural_nets.base import CENetBase
 from collective_encoder.utils import check_dict_contains_keys
+
+from .modules.automorphism_aligner import AutomorphismAligner
+from .modules.graph_decoder import BondGraphDecoder
+from .modules.graph_encoder import BondGraphEncoder
 
 
 class BondGraphEncoderDecoder(CENetBase):
@@ -42,10 +42,23 @@ class BondGraphEncoderDecoder(CENetBase):
         ``ReduceLROnPlateau``).
     lr_scheduler_args : dict, optional
         Keyword arguments for the learning rate scheduler.
-    loss_fn : torch.nn.Module, optional
-        Reconstruction loss (default: MSE).
     loss_weights : list of float, optional
         Per-output loss weights (length 4).
+    uncertainty_weighting : bool, optional
+        Enable learnable Kendall homoscedastic uncertainty weighting across
+        the four reconstruction tasks (default ``False``).
+    uncertainty_weighting_args : dict, optional
+        Optional keyword arguments for uncertainty weighting (e.g.,
+        ``{"log_var_clamp": (-6.0, 6.0)}``).
+    automorphism_loss : bool, optional
+        Enable automorphism-invariant target alignment
+        (:math:`\\min_{\\pi \\in \\mathrm{Aut}(G)}`) across bond, angle, and
+        torsion labels while keeping the encoder strictly permutation-invariant
+        (default ``False``).
+    automorphism_loss_args : dict, optional
+        Optional keyword arguments for automorphism alignment:
+        ``max_automorphisms`` (int, default ``64``), ``ignore_terminal_h``
+        (bool, default ``False``), and ``align_test`` (bool, default ``True``).
     loss_latent_weight : float, optional
         Weight for the latent regularization loss.
     out_labels : list of str, optional
@@ -59,8 +72,11 @@ class BondGraphEncoderDecoder(CENetBase):
     _REQUIRED_ARGS = ['encoder_args', 'decoder_args']
     _OPTIONAL_ARGS = CENetBase._OPTIONAL_ARGS.copy()
     _OPTIONAL_ARGS.update({
-        'loss_fn': nn.MSELoss(),
         'loss_weights': [1.0, 1.0, 1.0, 1.0],
+        'uncertainty_weighting': False,
+        'uncertainty_weighting_args': None,
+        'automorphism_loss': False,
+        'automorphism_loss_args': None,
         'out_labels': ['bond_dist', 'angle', 'dihedral_cos', 'dihedral_sin'],
         'loss_latent_weight': 0.0,
     })
@@ -106,7 +122,7 @@ class BondGraphEncoderDecoder(CENetBase):
         args['encoder_args'].update(encoder_args)
         args['decoder_args'].update(decoder_args)
         return args
-    
+
     def __init__(
         self,
         args: Dict[str, Any] = None,
@@ -114,37 +130,78 @@ class BondGraphEncoderDecoder(CENetBase):
     ):
         self.save_hyperparameters()
         super().__init__(args=args, **kwargs)
-        
+
         # Some check
         assert len(self.out_labels) == 4, "out_labels must be a list of 4 strings"
         assert len(self.loss_weights) == 4, "loss_weights must be a list of 4 floats"
         check_dict_contains_keys(self.encoder_args, required_keys=['latent_dim'])
-        
+
         self.template_khop = self.decoder_args.get('template_khop', None)
         self.latent_dim = self.encoder_args['latent_dim']
 
         self._init_encoder()
         self._init_decoder()
-        
-        self.losses = {
-            'encdec': CELossMSEDict({
-                'keys': self.out_labels,
-                'weights': self.loss_weights,
-                }, **kwargs),
-        }
+
+        uw_args = dict(self.uncertainty_weighting_args or {})
+        encdec_loss = CELossMSEDict({
+            'keys': self.out_labels,
+            'weights': self.loss_weights,
+            'loss_type': 'huber',
+            'huber_beta': 0.05,
+            'uncertainty_weighting': bool(self.uncertainty_weighting),
+            'log_var_clamp': uw_args.get('log_var_clamp', (-6.0, 6.0)),
+        }, **kwargs)
+        self.losses = nn.ModuleDict({
+            'encdec': encdec_loss,
+        })
         if self.loss_latent_weight > 0.0:
             self.losses['latent'] = CELossLatent({}, **kwargs)
-        
+        self.register_load_state_dict_pre_hook(
+            self._migrate_legacy_encdec_loss_state_dict
+        )
+
+        self._init_automorphism_aligner()
+
         self.metrics = {
             'mae': CEMetricMAEDict({
                 'keys': self.out_labels,
                 }, **kwargs)
         }
-        self.test_metrics = {
-            'mae': CEMetricMAEDict({
-                'keys': self.out_labels,
-                }, **kwargs)
-        }
+        self.test_metrics['mae'] = CEMetricMAEDict(
+            {'keys': self.out_labels}, **kwargs
+        )
+
+    @property
+    def encdec_loss(self) -> CELossMSEDict:
+        """Return the primary dictionary reconstruction loss module."""
+        return self.losses["encdec"]
+
+    @staticmethod
+    def _migrate_legacy_encdec_loss_state_dict(
+        module: nn.Module,
+        state_dict: Dict[str, Any],
+        prefix: str,
+        local_metadata: Dict[str, Any],
+        strict: bool,
+        missing_keys: List[str],
+        unexpected_keys: List[str],
+        error_msgs: List[str],
+    ) -> None:
+        """Migrate legacy ``encdec_loss.*`` checkpoint keys to ``losses.encdec.*``.
+
+        Ensures strict checkpoint loading (e.g. ``Trainer.fit(ckpt_path=...)``)
+        works seamlessly on pre-v2 checkpoints storing ``encdec_loss.*``,
+        v2 checkpoints containing both ``encdec_loss.*`` and ``losses.encdec.*``,
+        and v3+ checkpoints storing only ``losses.encdec.*``.
+        """
+        legacy_prefix = f"{prefix}encdec_loss."
+        target_prefix = f"{prefix}losses.encdec."
+        legacy_keys = [k for k in list(state_dict.keys()) if k.startswith(legacy_prefix)]
+        for old_k in legacy_keys:
+            val = state_dict.pop(old_k)
+            new_k = target_prefix + old_k[len(legacy_prefix):]
+            if new_k not in state_dict:
+                state_dict[new_k] = val
 
     def get_norm_len(self):
         return self.encoder_args['node_feat'] + self.encoder_args['edge_feat']
@@ -154,8 +211,29 @@ class BondGraphEncoderDecoder(CENetBase):
     # ------------------------------------------------------------------
     def print_hparams(self):
         super().print_hparams()
-        self.log_msg(f"  loss_fn: {self.loss_fn}")
+        self.log_msg("  reconstruction_loss: huber (beta=0.05)")
+        self.log_msg(f"  uncertainty_weighting: {self.uncertainty_weighting}")
+        if self.uncertainty_weighting and self.uncertainty_weighting_args:
+            self.log_msg(
+                f"  uncertainty_weighting_args: {self.uncertainty_weighting_args}"
+            )
         self.log_msg(f"  loss_weights: {self.loss_weights}")
+        self.log_msg(f"  automorphism_loss: {self.automorphism_loss}")
+        if self.automorphism_loss and self.automorphism_aligner is not None:
+            if self.automorphism_aligner.species_num_automorphisms:
+                self.log_msg(
+                    f"  automorphism_counts_by_species: "
+                    f"{self.automorphism_aligner.species_num_automorphisms}"
+                )
+            else:
+                self.log_msg(
+                    f"  automorphism_count: "
+                    f"{self.automorphism_aligner.default_num_automorphisms}"
+                )
+            if self.automorphism_loss_args:
+                self.log_msg(
+                    f"  automorphism_loss_args: {self.automorphism_loss_args}"
+                )
         self.log_msg(f"  loss_latent_weight: {self.loss_latent_weight}")
         self.log_msg(f"  out_labels: {self.out_labels}")
         self.ce_log_dict("encoder_args", self.encoder_args, 2)
@@ -175,7 +253,7 @@ class BondGraphEncoderDecoder(CENetBase):
     # ------------------------------------------------------------------
     # Encoder/Decoder initialization
     # ------------------------------------------------------------------
-    
+
     def _init_encoder(self) -> None:
         """
         Validate ``self.encoder_args`` and instantiate ``self.encoder_net``.
@@ -189,9 +267,9 @@ class BondGraphEncoderDecoder(CENetBase):
         KeyError
             If any required key is missing from ``self.encoder_args``.
         """
-        check_dict_contains_keys(self.encoder_args, 
-                                    required_keys=['node_feat', 
-                                                   'edge_feat', 
+        check_dict_contains_keys(self.encoder_args,
+                                    required_keys=['node_feat',
+                                                   'edge_feat',
                                                    'latent_dim'])
         self.encoder_net = BondGraphEncoder(**self.encoder_args)
 
@@ -214,33 +292,118 @@ class BondGraphEncoderDecoder(CENetBase):
         KeyError
             If any required key is missing from ``self.decoder_args``.
         """
-        check_dict_contains_keys(self.decoder_args, 
-                                    required_keys=['template_data', 
+        check_dict_contains_keys(self.decoder_args,
+                                    required_keys=['template_data',
                                                    'label_indices'])
         decoder_kwargs = {
-            k: v for k, v in self.decoder_args.items() if k != 'template_khop'
+            k: v
+            for k, v in self.decoder_args.items()
+            if k not in ("template_khop", "out_labels")
         }
-        self.decoder_net = BondGraphDecoder(**decoder_kwargs,
-                                            latent_dim=self.latent_dim)
+        self.decoder_net = BondGraphDecoder(
+            **decoder_kwargs,
+            latent_dim=self.latent_dim,
+            out_labels=self.out_labels,
+        )
+
+    def _init_automorphism_aligner(self) -> None:
+        """Initialize the optional :class:`AutomorphismAligner` for symmetry-aligned training."""
+        self.automorphism_aligner = None
+        self._automorphism_align_test = True
+        self._automorphism_elem_loss_fns = None
+
+        if not self.automorphism_loss:
+            return
+
+        if not self.decoder_args.get("use_atom_id_embedding", True):
+            self.log_warn(
+                "automorphism_loss=True with decoder use_atom_id_embedding=False: "
+                "a 1-WL-symmetric decoder produces identical outputs for automorphic "
+                "atoms and cannot break orbit-average collapse."
+            )
+
+        aut_args = dict(self.automorphism_loss_args or {})
+        self._automorphism_align_test = bool(aut_args.get("align_test", True))
+        self.automorphism_aligner = AutomorphismAligner(
+            template_data=self.decoder_args["template_data"],
+            label_indices=self.decoder_args["label_indices"],
+            out_labels=self.out_labels,
+            species_templates=self.decoder_args.get("species_templates"),
+            species_label_indices=self.decoder_args.get("species_label_indices"),
+            max_automorphisms=int(aut_args.get("max_automorphisms", 64)),
+            ignore_terminal_h=bool(aut_args.get("ignore_terminal_h", False)),
+        )
+        for warn_msg in self.automorphism_aligner.warnings:
+            self.log_warn(f"AutomorphismAligner: {warn_msg}")
+
+        self._automorphism_elem_loss_fns = {
+            key: nn.SmoothL1Loss(reduction="none", beta=0.05)
+            for key in self.out_labels
+        }
+
+    def _get_effective_alignment_weights(self) -> List[float]:
+        """Compute detached per-key weights matching the active ``encdec`` reconstruction loss.
+
+        Returns
+        -------
+        list of float
+            Scalar weighting factor per key in ``self.out_labels``.
+        """
+        encdec_loss = self.losses["encdec"]
+        if encdec_loss.uncertainty_weighting and encdec_loss.log_vars is not None:
+            lo, hi = encdec_loss.log_var_clamp
+            clamped = torch.clamp(
+                encdec_loss.log_vars.detach(), min=float(lo), max=float(hi)
+            )
+            prec = 0.5 * torch.exp(-clamped)
+            return [
+                float(prec[i].item()) * float(w)
+                for i, w in enumerate(encdec_loss.weights)
+            ]
+        return [float(w) for w in encdec_loss.weights]
+
+    def _align_targets(self, output, labels, meta, stage: str = "train"):
+        if not self.automorphism_loss or self.automorphism_aligner is None:
+            return labels
+        if stage == "test" and not self._automorphism_align_test:
+            return labels
+        if output is None or not isinstance(labels, dict):
+            return labels
+
+        species_id = meta.get("species_id") if isinstance(meta, dict) else None
+        if species_id is None:
+            species_id = labels.get("species_id")
+
+        aligned_labels, _ = self.automorphism_aligner.align_targets(
+            output=output,
+            labels=labels,
+            species_id=species_id,
+            per_key_elem_loss_fns=self._automorphism_elem_loss_fns,
+            key_weights=self._get_effective_alignment_weights(),
+        )
+        return aligned_labels
 
     # ------------------------------------------------------------------
     # Graph-specific normalization (cannot be shared: operates on PyG Data)
     # ------------------------------------------------------------------
 
     def _normalize(self, x):
-        """Normalize node and edge attributes of a PyG Data object in-place.
+        """Normalize node and edge attributes on a cloned PyG Data/Batch object.
 
         Concatenated ``Mean``/``Range`` buffers are split by node/edge dimension.
-        Skips if already normalized (tracked via ``x._normalized``).
+        Clones ``x`` before updating attributes so caller-owned graphs are never
+        mutated in-place. Skips if already normalized (tracked via
+        ``x._normalized``).
         """
-        data = x
         if not self.normIn:
-            return data
+            return x
         if not self.normSet:
             self.set_norm()
 
-        if getattr(data, '_normalized', False):
-            return data
+        if getattr(x, '_normalized', False):
+            return x
+
+        data = x.clone() if hasattr(x, "clone") and callable(x.clone) else x
 
         node_dim = self.encoder_args['node_feat']
         edge_dim = self.encoder_args['edge_feat']
@@ -252,18 +415,18 @@ class BondGraphEncoderDecoder(CENetBase):
         if hasattr(data, 'x') and data.x is not None:
             if data.x.size(-1) != node_dim:
                 raise ValueError(f"Node feature dim mismatch: data.x={data.x.size(-1)} expected={node_dim}")
-            if data.x.dtype != mean_node.dtype:
-                mean_node = mean_node.to(data.x.dtype)
-                range_node = range_node.to(data.x.dtype)
+            if data.x.dtype != mean_node.dtype or data.x.device != mean_node.device:
+                mean_node = mean_node.to(device=data.x.device, dtype=data.x.dtype)
+                range_node = range_node.to(device=data.x.device, dtype=data.x.dtype)
             data.x = (data.x - mean_node.view(1, -1)) / range_node.view(1, -1)
 
         if hasattr(data, 'edge_attr') and data.edge_attr is not None:
             if data.edge_attr.size(-1) < edge_dim:
                 raise ValueError(f"Edge feature dim mismatch: edge_attr={data.edge_attr.size(-1)} expected>={edge_dim}")
             ea = data.edge_attr
-            if ea.dtype != mean_edge.dtype:
-                mean_edge = mean_edge.to(ea.dtype)
-                range_edge = range_edge.to(ea.dtype)
+            if ea.dtype != mean_edge.dtype or ea.device != mean_edge.device:
+                mean_edge = mean_edge.to(device=ea.device, dtype=ea.dtype)
+                range_edge = range_edge.to(device=ea.device, dtype=ea.dtype)
             head = (ea[:, :edge_dim] - mean_edge.view(1, -1)) / range_edge.view(1, -1)
             data.edge_attr = torch.cat([head, ea[:, edge_dim:]], dim=-1) if ea.size(-1) > edge_dim else head
 
@@ -271,15 +434,16 @@ class BondGraphEncoderDecoder(CENetBase):
         return data
 
     def _denormalize(self, x):
-        """Inverse of :meth:`normalize` for a Data object."""
-        data = x
+        """Inverse of :meth:`normalize` for a Data object (non-mutating)."""
         if not self.normIn:
-            return data
+            return x
         if not self.normSet:
             self.set_norm()
 
-        if not getattr(data, '_normalized', False):
-            return data
+        if not getattr(x, '_normalized', False):
+            return x
+
+        data = x.clone() if hasattr(x, "clone") and callable(x.clone) else x
 
         node_dim = self.encoder_args['node_feat']
         edge_dim = self.encoder_args['edge_feat']
@@ -289,17 +453,17 @@ class BondGraphEncoderDecoder(CENetBase):
         range_edge = self.Range[node_dim:node_dim + edge_dim]
 
         if hasattr(data, 'x') and data.x is not None:
-            if data.x.dtype != mean_node.dtype:
-                mean_node = mean_node.to(data.x.dtype)
-                range_node = range_node.to(data.x.dtype)
+            if data.x.dtype != mean_node.dtype or data.x.device != mean_node.device:
+                mean_node = mean_node.to(device=data.x.device, dtype=data.x.dtype)
+                range_node = range_node.to(device=data.x.device, dtype=data.x.dtype)
             data.x = data.x * range_node.view(1, -1) + mean_node.view(1, -1)
 
         if hasattr(data, 'edge_attr') and data.edge_attr is not None:
             ea = data.edge_attr
             if ea.size(-1) >= edge_dim:
-                if ea.dtype != mean_edge.dtype:
-                    mean_edge = mean_edge.to(ea.dtype)
-                    range_edge = range_edge.to(ea.dtype)
+                if ea.dtype != mean_edge.dtype or ea.device != mean_edge.device:
+                    mean_edge = mean_edge.to(device=ea.device, dtype=ea.dtype)
+                    range_edge = range_edge.to(device=ea.device, dtype=ea.dtype)
                 head = ea[:, :edge_dim] * range_edge.view(1, -1) + mean_edge.view(1, -1)
                 data.edge_attr = torch.cat([head, ea[:, edge_dim:]], dim=-1) if ea.size(-1) > edge_dim else head
 
@@ -492,10 +656,19 @@ class BondGraphEncoderDecoder(CENetBase):
                 and extra_k.startswith("y_")
                 and isinstance(batch[extra_k], torch.Tensor)
             ):
-                res[extra_k] = batch[extra_k].view(num_graphs, -1)
+                extra_t = batch[extra_k]
+                if (
+                    num_graphs > 0
+                    and extra_t.numel() > 0
+                    and extra_t.numel() % num_graphs == 0
+                ):
+                    val = extra_t.view(num_graphs, -1)
+                else:
+                    val = extra_t
+                res[extra_k] = val
                 short_k = extra_k[2:]
                 if short_k not in res:
-                    res[short_k] = res[extra_k]
+                    res[short_k] = val
 
         if sids is not None and "species_id" not in res:
             res["species_id"] = sids.view(num_graphs, -1)
@@ -506,18 +679,14 @@ class BondGraphEncoderDecoder(CENetBase):
         if self.loss_latent_weight > 0.0:
             loss = loss + self.loss_latent_weight * losses['latent']
         return loss
-    
+
 __all__ = ["BondGraphEncoderDecoder"]
 
 # ------------------------------------------------------------------
 # For backward compatibility with old checkpoints
 # ------------------------------------------------------------------
-BondGraphNetEncoderDecoder = BondGraphEncoderDecoder 
+BondGraphNetEncoderDecoder = BondGraphEncoderDecoder
 BondGraphNetEncoder = BondGraphEncoder
 BondGraphNetDecoder = BondGraphDecoder
-from .modules.mp_modules import (
-    ScalarFeatureEmbedding,
-    AttentionMP,
-)
 
 __all__.extend(["BondGraphNetEncoderDecoder", "BondGraphNetEncoder", "BondGraphNetDecoder"])

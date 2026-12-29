@@ -1,7 +1,7 @@
 from abc import ABC, abstractmethod
-import os
 
 from collective_encoder.common.plotter import BasePlotter
+
 
 class BaseDataAnalyser(BasePlotter, ABC):
     """
@@ -35,13 +35,13 @@ class BaseDataAnalyser(BasePlotter, ABC):
       'datamodule_labels_list'
     ]
     _OPTIONAL_ARGS = BasePlotter._OPTIONAL_ARGS | {
-        'data_selection': None,  
+        'data_selection': None,
         'labels_selection': None,
     }
     _NO_LOG_ARGS = ["datamodule_args", "datamodule_labels_list"]
     _PLOTTER_TYPE = "data_analyser"
-    
-    
+
+
     def __init__(self,
                  args: dict = None,
                  **kwargs):
@@ -62,7 +62,7 @@ class BaseDataAnalyser(BasePlotter, ABC):
             ``self._COMPATIBLE_DATASET_TYPES``.
         """
         super().__init__(args=args, **kwargs)
-        
+
         ds_type = self.datamodule_args.get('dataset_type', None)
         if ds_type not in self._COMPATIBLE_DATASET_TYPES:
             self.raise_error(f"Dataset type '{ds_type}' is not compatible. "
@@ -89,4 +89,4 @@ class BaseDataAnalyser(BasePlotter, ABC):
             If not implemented by a subclass.
         """
         raise NotImplementedError("Subclasses must implement write_data method")
-        
+

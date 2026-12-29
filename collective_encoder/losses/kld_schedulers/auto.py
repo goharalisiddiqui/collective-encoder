@@ -1,4 +1,7 @@
+import math
+
 import pytorch_lightning as pl
+import torch
 
 from .base import KLDSchedulerBase
 
@@ -45,7 +48,7 @@ class KLDAutoScheduler(KLDSchedulerBase):
         "increase_factor": 0.1,
         "monitor_metric": "val_rec_loss",
     }
-    
+
     def __init__(
         self,
         args,
@@ -54,7 +57,7 @@ class KLDAutoScheduler(KLDSchedulerBase):
         super().__init__(args=args, **kwargs)
         self.value = self.kld_initial
         self.prev_metric = float('inf')
-        
+
         if self.kld_initial < 0 or self.kld_max <= 0:
             self.raise_error("kld_initial must be >= 0 and kld_max must be > 0")
         if self.increase_factor <= 0:
@@ -64,18 +67,64 @@ class KLDAutoScheduler(KLDSchedulerBase):
         return self.value
 
     def on_validation_epoch_end(self, plmodule: pl.LightningModule):
-        monitor_metric = self.monitor_metric
-    
-        metric_value = plmodule.trainer.callback_metrics.get(monitor_metric)
-        if metric_value is None:
-            self.raise_error(f"Monitor metric '{monitor_metric}' not found in callback metrics. "
-                            f" Found metrics: {list(plmodule.trainer.callback_metrics.keys())}. ")
-        if metric_value < self.prev_metric:
-            self.prev_metric = metric_value
+        if plmodule is None:
+            return
+        if "_trainer" in getattr(plmodule, "__dict__", {}) or isinstance(
+            plmodule, pl.LightningModule
+        ):
+            trainer = getattr(plmodule, "_trainer", None)
         else:
-            self.value = min(self.kld_max, self.value * (1.0 + self.increase_factor))
+            try:
+                trainer = getattr(plmodule, "trainer", None)
+            except RuntimeError:
+                trainer = None
+        if trainer is None or getattr(trainer, "sanity_checking", False):
+            return
+
+        monitor_metric = self.monitor_metric
+
+        metric_value = trainer.callback_metrics.get(monitor_metric)
+        if metric_value is None:
+            self.raise_error(
+                f"Monitor metric '{monitor_metric}' not found in callback metrics. "
+                f" Found metrics: {list(trainer.callback_metrics.keys())}. "
+            )
+        if isinstance(metric_value, torch.Tensor):
+            metric_scalar = float(metric_value.detach().item())
+        else:
+            metric_scalar = float(metric_value)
+
+        if not math.isfinite(metric_scalar):
+            self.log_warn(
+                f"Validation metric '{monitor_metric}' is non-finite "
+                f"({metric_scalar}); skipping KLDAutoScheduler update."
+            )
+            return
+
+        if metric_scalar < self.prev_metric:
+            self.prev_metric = metric_scalar
+        else:
+            if self.value == 0.0:
+                new_val = self.kld_max * self.increase_factor
+            else:
+                new_val = self.value * (1.0 + self.increase_factor)
+            self.value = min(self.kld_max, new_val)
             if self.value != self.kld_max:
-                self.log_info(f"Validation metric '{monitor_metric}' did not improve "
-                            f"(current: {metric_value:.4f}, best: {self.prev_metric:.4f}). "
-                            f"Increasing kld_max to {self.value:.4f} for next epoch.")
+                self.log_info(
+                    f"Validation metric '{monitor_metric}' did not improve "
+                    f"(current: {metric_scalar:.4f}, best: {self.prev_metric:.4f}). "
+                    f"Increasing kld_max to {self.value:.4f} for next epoch."
+                )
+
+    def state_dict(self) -> dict:
+        return {
+            "value": float(self.value),
+            "prev_metric": float(self.prev_metric),
+        }
+
+    def load_state_dict(self, state: dict) -> None:
+        if "value" in state:
+            self.value = float(state["value"])
+        if "prev_metric" in state:
+            self.prev_metric = float(state["prev_metric"])
 

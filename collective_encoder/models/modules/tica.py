@@ -1,12 +1,11 @@
 import logging
-from typing import Optional
 
 import torch
 import torch.nn as nn
 
-_log = logging.getLogger(__name__)
-
 from collective_encoder import TENSOR_PRECISION
+
+_log = logging.getLogger(__name__)
 
 
 class TICAModule(nn.Module):
@@ -48,12 +47,19 @@ class TICAModule(nn.Module):
         dtype : torch.dtype, optional
             Floating-point precision for internal computations and buffers, by
             default ``TENSOR_PRECISION``.
+
+        Raises
+        ------
+        ValueError
+            If ``lag < 1``.
         """
         super().__init__()
 
         self.input_dim = int(input_dim)
         self.latent_dim = int(latent_dim)
         self.lag = int(lag)
+        if self.lag < 1:
+            raise ValueError(f"lag must be an integer >= 1, got {lag}.")
         self.epsilon = float(epsilon)
         self.center = bool(center)
         self.dtype = dtype
@@ -92,10 +98,11 @@ class TICAModule(nn.Module):
             If the feature dimension ``D`` does not match ``input_dim`` or if
             the trajectory length ``N`` is not greater than ``lag``.
         """
+        buf_dtype = self.components.dtype
         if not isinstance(X, torch.Tensor):
-            X = torch.tensor(X, dtype=self.dtype)
+            X = torch.tensor(X, dtype=buf_dtype, device=self.components.device)
         else:
-            X = X.to(dtype=self.dtype)
+            X = X.to(dtype=buf_dtype, device=self.components.device)
 
         N, D = X.shape
         if D != self.input_dim:
@@ -112,7 +119,7 @@ class TICAModule(nn.Module):
         if self.center:
             mean = torch.mean(X, dim=0)
         else:
-            mean = torch.zeros(D, dtype=self.dtype, device=X.device)
+            mean = torch.zeros(D, dtype=buf_dtype, device=X.device)
 
         X0_centered = X0 - mean
         Xtau_centered = Xtau - mean
@@ -148,11 +155,11 @@ class TICAModule(nn.Module):
 
         # Pad with zeros if latent_dim > D
         if k < self.latent_dim:
-            W_padded = torch.zeros((D, self.latent_dim), dtype=self.dtype, device=X.device)
+            W_padded = torch.zeros((D, self.latent_dim), dtype=buf_dtype, device=X.device)
             W_padded[:, :k] = W
             W = W_padded
 
-            eigvals_padded = torch.zeros(self.latent_dim, dtype=self.dtype, device=X.device)
+            eigvals_padded = torch.zeros(self.latent_dim, dtype=buf_dtype, device=X.device)
             eigvals_padded[:k] = top_eigvals
             top_eigvals = eigvals_padded
 

@@ -1,6 +1,6 @@
-import pytorch_lightning as pl
 
 from .base import KLDSchedulerBase
+
 
 class KLDFixedScheduler(KLDSchedulerBase):
     """
@@ -28,6 +28,6 @@ class KLDFixedScheduler(KLDSchedulerBase):
         **kwargs
     ):
         super().__init__(args=args, **kwargs)
-    
+
     def get_kld_max(self) -> float:
         return self.value

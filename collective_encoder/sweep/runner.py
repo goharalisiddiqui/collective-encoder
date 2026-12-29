@@ -3,17 +3,15 @@
 import argparse
 import logging
 import os
-import sys
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 
 import optuna
-import yaml
 from gslibs.utils.common import recursive_update
 
 import collective_encoder.ce_run_base as crb
-from collective_encoder.hyperparameter_optimization.objective import OptunaObjective
-from collective_encoder.hyperparameter_optimization.search_space import SearchSpace
-from collective_encoder.hyperparameter_optimization.visualizer import (
+from collective_encoder.sweep.objective import OptunaObjective
+from collective_encoder.sweep.search_space import SearchSpace
+from collective_encoder.sweep.visualizer import (
     export_study_visualizations,
     launch_dashboard,
 )
@@ -21,7 +19,7 @@ from collective_encoder.hyperparameter_optimization.visualizer import (
 _log = logging.getLogger(__name__)
 
 _SETTINGS = {
-    "module": "optuna",
+    "module": "sweep",
 }
 
 
@@ -54,9 +52,9 @@ def _build_sampler(
     optuna.samplers.BaseSampler
         Instantiated Optuna sampler.
     """
-    sampler_name = sampler_name.lower()
+    sampler_name = (sampler_name or "tpe").lower()
     kwargs = sampler_kwargs or {}
-    if sampler_name in ("grid", "gridsampler") or search_space.is_grid_compatible():
+    if sampler_name in ("grid", "gridsampler"):
         grid = search_space.get_grid_search_space()
         return optuna.samplers.GridSampler(search_space=grid, **kwargs)
     elif sampler_name in ("tpe", "tpesampler"):
@@ -172,18 +170,27 @@ class OptunaStudyRunner:
 
         self.directions = self.config.get("directions", None)
         if self.directions is None:
-            if "direction" in self.config:
-                direction = self.config["direction"]
+            direction = self.config.get("direction", None)
+            if direction is not None:
                 self.directions = [direction] if isinstance(direction, str) else list(direction)
             else:
                 self.directions = [infer_metric_direction(m) for m in self.metrics]
+        elif isinstance(self.directions, str):
+            self.directions = [self.directions]
+        else:
+            self.directions = list(self.directions)
+
+        if len(self.directions) != len(self.metrics):
+            raise ValueError(
+                f"Length of 'directions' ({len(self.directions)}) must match "
+                f"length of 'metrics' ({len(self.metrics)})."
+            )
 
         # Base train config
         base_train_config_path = self.config.get("base_train_config", None)
         if not base_train_config_path or not os.path.isfile(base_train_config_path):
             raise FileNotFoundError(f"Base training config file not found: {base_train_config_path}")
-        with open(base_train_config_path, "r") as f:
-            self.base_train_config = yaml.safe_load(f)
+        self.base_train_config = crb._read_config(base_train_config_path)
 
         # Allow study config to override or attach test plotters
         if "test_plotters" in self.config:
@@ -198,9 +205,28 @@ class OptunaStudyRunner:
         self.search_space = SearchSpace(space_dict)
 
         # Sampler & Pruner
-        mode = self.config.get("mode", "").lower()
-        sampler_setting = "grid" if mode == "grid" else self.config.get("sampler", "grid" if self.search_space.is_grid_compatible() else "tpe")
-        pruner_setting = "none" if (mode == "grid" or sampler_setting == "grid") else self.config.get("pruner", "none")
+        raw_mode = self.config.get("mode", None)
+        mode = str(raw_mode).strip().lower() if raw_mode is not None else ""
+        raw_sampler = self.config.get("sampler", None)
+        explicit_sampler = (
+            str(raw_sampler).strip().lower()
+            if raw_sampler is not None and str(raw_sampler).strip() != ""
+            else None
+        )
+        if mode == "grid":
+            sampler_setting = "grid"
+        elif explicit_sampler is not None:
+            sampler_setting = explicit_sampler
+        elif not mode and self.search_space.is_grid_compatible():
+            sampler_setting = "grid"
+        else:
+            sampler_setting = "tpe"
+
+        raw_pruner = self.config.get("pruner", None)
+        if mode == "grid" or sampler_setting in ("grid", "gridsampler"):
+            pruner_setting = "none"
+        else:
+            pruner_setting = raw_pruner if raw_pruner is not None else "none"
 
         self.sampler = _build_sampler(
             sampler_setting,
@@ -265,7 +291,7 @@ class OptunaStudyRunner:
         )
         return study
 
-    def run(self, n_trials: Optional[int] = None, timeout: Optional[int] = None, n_jobs: int = 1) -> optuna.Study:
+    def run(self, n_trials: Optional[int] = None, timeout: Optional[int] = None, n_jobs: Optional[int] = None) -> optuna.Study:
         """
         Run the Optuna hyperparameter optimization study and export visualizations.
 
@@ -297,8 +323,15 @@ class OptunaStudyRunner:
             else:
                 n_trials = 20
 
-        timeout = timeout or self.config.get("timeout", None)
-        n_jobs = n_jobs or self.config.get("n_jobs", 1)
+        timeout = timeout if timeout is not None else self.config.get("timeout", None)
+        n_jobs = n_jobs if n_jobs is not None else self.config.get("n_jobs", 1)
+        if str(self.config.get("executor", "local")).lower() == "local" and int(n_jobs) > 1:
+            _log.warning(
+                "executor='local' with n_jobs=%s runs trials in threads sharing global "
+                "stdout/logging/torch dtype state. Prefer executor='slurm' or n_jobs=1 "
+                "for thread-safe execution.",
+                n_jobs,
+            )
 
         callbacks = []
         if self.config.get("wandb", False):
@@ -340,6 +373,7 @@ class OptunaStudyRunner:
             study=study,
             output_dir=plots_output_dir,
             metrics=self.config.get("metrics", "val_loss"),
+            directions=self.directions,
         )
 
         return study
@@ -410,24 +444,19 @@ def parse_args():
 
 def main():
     """
-    Entry point for the ``collective-encoder-optuna`` CLI command.
+    Entry point for the ``collective-encoder-sweep`` CLI command.
 
-    Loads default and user Optuna configurations, applies CLI overrides,
+    Loads default and user sweep configurations, applies CLI overrides,
     dispatches ``--plot-only`` or ``--dashboard`` modes when requested, and
     otherwise prepares the study run directory and executes
     :class:`OptunaStudyRunner`.
     """
     args = parse_args()
 
-    # Load defaults and user config via crb
+    # Load defaults and user config via crb (enforcing duplicate-key validation)
     default_config_path = crb.get_default_config_path(_SETTINGS)
-    config = {}
-    if os.path.isfile(default_config_path):
-        with open(default_config_path, "r") as f:
-            config = yaml.safe_load(f) or {}
-
-    with open(args.config, "r") as f:
-        user_cfg = yaml.safe_load(f) or {}
+    config = crb._read_config(default_config_path) if os.path.isfile(default_config_path) else {}
+    user_cfg = crb._read_config(args.config)
     recursive_update(config, user_cfg)
 
     if args.base_train_config:
@@ -452,7 +481,11 @@ def main():
         storage = config.get("storage") or f"sqlite:///{study_run_dir}/study.db"
         study = optuna.load_study(study_name=study_name, storage=storage)
         plots_output_dir = config.get("plot_dir") or os.path.join(study_run_dir, "plots")
-        export_study_visualizations(study, plots_output_dir)
+        export_study_visualizations(
+            study,
+            plots_output_dir,
+            metrics=config.get("metrics", "val_loss"),
+        )
         print(f"Plots and reports regenerated in: {plots_output_dir}")
         return
 
@@ -483,7 +516,7 @@ def main():
                             pass
 
     # Normal Study Execution: Prepare study run_dir via crb
-    config, metargs = crb.prepare_from_config(config, settings=_SETTINGS, config_path=args.config, debug=args.debug)
+    config, metargs = crb.prepare_from_config(config, settings=_SETTINGS, debug=args.debug)
 
     runner = OptunaStudyRunner(config, metargs)
     runner.run(n_trials=args.n_trials, timeout=args.timeout, n_jobs=config.get("n_jobs", 1))

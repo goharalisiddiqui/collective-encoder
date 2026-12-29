@@ -1,11 +1,15 @@
-from typing import Dict, List, Tuple, Union, Optional, Any
+from typing import Any, Dict, List, Optional, Tuple
 
-import numpy as np
 import matplotlib.pyplot as plt
+import numpy as np
 from sklearn.linear_model import LogisticRegression, RidgeClassifier
+from sklearn.metrics import accuracy_score, confusion_matrix
+from sklearn.model_selection import train_test_split
 from sklearn.svm import LinearSVC
 
-from collective_encoder.testplotters.disentanglement_metrics.base import BaseDisentanglementMetric
+from collective_encoder.testplotters.disentanglement_metrics.base import (
+    BaseDisentanglementMetric,
+)
 
 
 class DisentanglementBetaMetric(BaseDisentanglementMetric):
@@ -36,17 +40,195 @@ class DisentanglementBetaMetric(BaseDisentanglementMetric):
         self.set_metric("beta_vae_score", t_mean)
         self.set_metric("beta_train_acc", tr_mean)
 
+    def _run_evaluation(
+        self,
+        factor_dict: Dict[str, np.ndarray],
+        latent_array: np.ndarray,
+        factor_names: List[str],
+        latent_dim_names: List[str],
+    ) -> None:
+        """
+        Evaluate Beta-VAE score using sample-disjoint train/test splits.
+
+        Splits raw samples into disjoint train and test subsets before forming
+        constant-factor pairs in each split so no anchor sample leaks between
+        training and test pairs. Falls back to pair-level splitting only when a
+        very small dataset cannot yield >= 2 classes in disjoint sample splits.
+        """
+        num_samples = latent_array.shape[0]
+        num_models = max(1, int(getattr(self, "num_models", 10)))
+        conf_level = float(getattr(self, "confidence_interval", 0.95))
+        test_split_ratio = float(getattr(self, "test_split", 0.3))
+
+        rng = self._get_rng()
+        seeds = rng.integers(0, 2**31 - 1, size=num_models)
+        sample_indices = np.arange(num_samples)
+
+        all_test_acc: List[float] = []
+        all_train_acc: List[float] = []
+        all_cm: List[np.ndarray] = []
+        factor_test_accs: Dict[str, List[float]] = {fname: [] for fname in factor_names}
+        train_sizes: List[int] = []
+        test_sizes: List[int] = []
+        last_counts: Dict[str, int] = {fname: 0 for fname in factor_names}
+        last_diag: Any = None
+        last_train_X: Optional[np.ndarray] = None
+        last_train_y: Optional[np.ndarray] = None
+        last_train_factors: Optional[Dict[str, np.ndarray]] = None
+        last_train_latents: Optional[np.ndarray] = None
+        all_classes_list = list(range(len(factor_names)))
+        evaluated_class_set = set()
+
+        for seed_val in seeds:
+            tr_idx, te_idx = train_test_split(
+                sample_indices,
+                test_size=test_split_ratio,
+                random_state=int(seed_val),
+            )
+            f_tr = {k: v[tr_idx] for k, v in factor_dict.items()}
+            f_te = {k: v[te_idx] for k, v in factor_dict.items()}
+            z_tr = latent_array[tr_idx]
+            z_te = latent_array[te_idx]
+
+            split_rng_tr = np.random.default_rng(int(seed_val))
+            split_rng_te = np.random.default_rng(int(seed_val) + 1)
+            X_train, y_train, tr_counts, tr_diag = self._construct_dataset(
+                factor_dict=f_tr, latent_array=z_tr, rng=split_rng_tr
+            )
+            X_test, y_test, te_counts, _ = self._construct_dataset(
+                factor_dict=f_te, latent_array=z_te, rng=split_rng_te
+            )
+
+            if (
+                X_train.shape[0] == 0
+                or X_test.shape[0] == 0
+                or len(np.unique(y_train)) < 2
+                or len(np.unique(y_test)) < 2
+            ):
+                continue
+
+            clf = self._get_classifier(seed=int(seed_val))
+            clf.fit(X_train, y_train)
+            y_train_pred = clf.predict(X_train)
+            y_test_pred = clf.predict(X_test)
+
+            all_train_acc.append(float(accuracy_score(y_train, y_train_pred)))
+            all_test_acc.append(float(accuracy_score(y_test, y_test_pred)))
+            train_sizes.append(int(X_train.shape[0]))
+            test_sizes.append(int(X_test.shape[0]))
+
+            present_classes = np.unique(np.concatenate([y_train, y_test]))
+            evaluated_class_set.update(int(c) for c in present_classes)
+            for c in all_classes_list:
+                mask = y_test == c
+                if np.sum(mask) > 0:
+                    factor_test_accs[factor_names[c]].append(
+                        float(accuracy_score(y_test[mask], y_test_pred[mask]))
+                    )
+            all_cm.append(
+                confusion_matrix(y_test, y_test_pred, labels=all_classes_list)
+            )
+            last_counts = {
+                fname: tr_counts.get(fname, 0) + te_counts.get(fname, 0)
+                for fname in factor_names
+            }
+            last_diag = tr_diag
+            last_train_X = X_train
+            last_train_y = y_train
+            last_train_factors = f_tr
+            last_train_latents = z_tr
+
+        if not all_test_acc:
+            self.log_warn(
+                "Sample-disjoint train/test split yielded insufficient pairs; "
+                "falling back to pair-level evaluation."
+            )
+            super()._run_evaluation(
+                factor_dict=factor_dict,
+                latent_array=latent_array,
+                factor_names=factor_names,
+                latent_dim_names=latent_dim_names,
+            )
+            return
+
+        if (
+            getattr(self, "plot_training_points", False)
+            and last_train_X is not None
+            and last_train_y is not None
+            and last_train_factors is not None
+            and last_train_latents is not None
+        ):
+            self._plot_and_save_training_points(
+                factor_dict=last_train_factors,
+                latent_array=last_train_latents,
+                diagnostic_info=last_diag,
+                X=last_train_X,
+                y=last_train_y,
+                factor_names=factor_names,
+                latent_dim_names=latent_dim_names,
+            )
+
+        evaluated_classes = sorted(evaluated_class_set)
+        evaluated_factors = [factor_names[c] for c in evaluated_classes]
+        cm_stack = np.asarray(all_cm, dtype=float)
+        cm_sub = cm_stack[:, evaluated_classes, :][:, :, evaluated_classes]
+        cm_mean = np.mean(cm_sub, axis=0)
+        cm_std = (
+            np.std(cm_sub, axis=0, ddof=1)
+            if len(all_test_acc) > 1
+            else np.zeros_like(cm_mean)
+        )
+
+        test_stats = self._compute_ci(all_test_acc, confidence_level=conf_level)
+        train_stats = self._compute_ci(all_train_acc, confidence_level=conf_level)
+        per_factor_stats = {
+            fname: (
+                self._compute_ci(factor_test_accs[fname], confidence_level=conf_level)
+                if factor_test_accs[fname]
+                else None
+            )
+            for fname in evaluated_factors
+        }
+
+        results = {
+            "num_models": len(all_test_acc),
+            "confidence_level": conf_level,
+            "test_accuracy_stats": test_stats,
+            "train_accuracy_stats": train_stats,
+            "all_test_accuracies": np.array(all_test_acc),
+            "all_train_accuracies": np.array(all_train_acc),
+            "per_factor_stats": per_factor_stats,
+            "confusion_matrix_mean": cm_mean,
+            "confusion_matrix_std": cm_std,
+            "evaluated_factors": evaluated_factors,
+            "factor_sample_counts": last_counts,
+            "total_samples": int(train_sizes[0] + test_sizes[0]),
+            "train_samples": int(train_sizes[0]),
+            "test_samples": int(test_sizes[0]),
+        }
+
+        self._log_and_save_results(results, factor_names)
+        if self.plot_confusion_matrix and results.get("confusion_matrix_mean") is not None:
+            self._plot_and_save_confusion_matrix(
+                cm_mean=results["confusion_matrix_mean"],
+                factor_names=results["evaluated_factors"],
+                accuracy_stats=results["test_accuracy_stats"],
+                num_models=results["num_models"],
+            )
+
     def _construct_dataset(
         self,
         factor_dict: Dict[str, np.ndarray],
         latent_array: np.ndarray,
+        rng: Optional[np.random.Generator] = None,
     ) -> Tuple[np.ndarray, np.ndarray, Dict[str, int], Dict[str, Tuple[np.ndarray, np.ndarray]]]:
         """
         Finds pairs of data points for each factor where that factor is held constant
         within tolerance while other factors vary, and calculates difference vectors |z_1 - z_2|.
-        Uses sorted binary search for fast O(N log N) matching without O(N^2) memory overhead.
+        Uses sorted binary search with balanced per-anchor sampling to avoid anchor saturation.
         """
-        rng = np.random.default_rng()
+        if rng is None:
+            rng = self._get_rng()
         factor_names = list(factor_dict.keys())
         num_samples = latent_array.shape[0]
 
@@ -73,43 +255,62 @@ class DisentanglementBetaMetric(BaseDisentanglementMetric):
             sorted_others = other_vals[sort_order]
             sorted_latents = latent_array[sort_order]
 
-            i_pairs = []
-            j_pairs = []
-
-            # Randomize anchor evaluation order to avoid sampling bias across dataset
-            anchor_indices = rng.permutation(num_samples)
-
-            for i in anchor_indices:
+            # Precompute valid partner pools per anchor so pairs are balanced
+            # across all anchors rather than saturating on the first few anchors.
+            anchor_pools: List[Tuple[int, np.ndarray]] = []
+            for i in rng.permutation(num_samples):
                 val_i = sorted_targets[i]
-                # Find range of indices with |target_val - val_i| <= tol_k
                 left = np.searchsorted(sorted_targets, val_i - tol_k, side='left')
                 right = np.searchsorted(sorted_targets, val_i + tol_k, side='right')
-
                 if right - left <= 1:
                     continue
 
                 candidates = np.arange(left, right)
                 candidates = candidates[candidates != i]
-
                 if len(candidates) == 0:
                     continue
 
-                # Check variation in other factors
                 diff_others = np.abs(sorted_others[candidates] - sorted_others[i])
                 max_diff = np.max(diff_others, axis=-1)
                 valid = candidates[max_diff >= var_thresh_k]
+                if len(valid) == 0:
+                    continue
 
-                for v in valid:
-                    # Enforce ordering to avoid duplicate mirror pairs
-                    orig_i, orig_v = sort_order[i], sort_order[v]
-                    if orig_i < orig_v:
-                        i_pairs.append(i)
-                        j_pairs.append(v)
+                # Keep canonical ordering orig_i < orig_v to avoid duplicate mirror pairs
+                orig_i = sort_order[i]
+                valid = valid[sort_order[valid] > orig_i]
+                if len(valid) > 0:
+                    anchor_pools.append((int(i), rng.permutation(valid)))
+
+            i_pairs: List[int] = []
+            j_pairs: List[int] = []
+            if anchor_pools:
+                cursors = [0] * len(anchor_pools)
+                quota_per_round = max(
+                    1, int(np.ceil(max_pairs / max(1, len(anchor_pools))))
+                )
+                active_indices = list(range(len(anchor_pools)))
+                while len(i_pairs) < max_pairs and active_indices:
+                    next_active = []
+                    for pool_idx in active_indices:
                         if len(i_pairs) >= max_pairs:
                             break
-
-                if len(i_pairs) >= max_pairs:
-                    break
+                        anchor_i, partners = anchor_pools[pool_idx]
+                        pos = cursors[pool_idx]
+                        take = min(
+                            quota_per_round,
+                            len(partners) - pos,
+                            max_pairs - len(i_pairs),
+                        )
+                        if take > 0:
+                            chosen = partners[pos : pos + take]
+                            i_pairs.extend([anchor_i] * take)
+                            j_pairs.extend(int(v) for v in chosen)
+                            cursors[pool_idx] = pos + take
+                        if cursors[pool_idx] < len(partners):
+                            next_active.append(pool_idx)
+                    active_indices = next_active
+                    quota_per_round = 1
 
             num_pairs = len(i_pairs)
             if num_pairs == 0:
@@ -207,8 +408,9 @@ class DisentanglementBetaMetric(BaseDisentanglementMetric):
         f_y = factor_dict[f_y_name]
 
         # Background samples
+        rng = self._get_rng()
         bg_subsample = min(5000, len(f_x))
-        bg_idx = np.random.choice(len(f_x), size=bg_subsample, replace=False)
+        bg_idx = rng.choice(len(f_x), size=bg_subsample, replace=False)
         ax1.scatter(f_x[bg_idx], f_y[bg_idx], c='lightgray', s=8, alpha=0.3, label='Dataset Samples')
 
         for k_idx, fname in enumerate(factor_names):
@@ -219,7 +421,7 @@ class DisentanglementBetaMetric(BaseDisentanglementMetric):
                 continue
 
             num_display_pairs = min(500, len(orig_i))
-            disp_idx = np.random.choice(len(orig_i), size=num_display_pairs, replace=False)
+            disp_idx = rng.choice(len(orig_i), size=num_display_pairs, replace=False)
             pair_points = np.unique(np.concatenate([orig_i[disp_idx], orig_j[disp_idx]]))
 
             color = colors[k_idx % len(colors)]
@@ -251,7 +453,7 @@ class DisentanglementBetaMetric(BaseDisentanglementMetric):
             pts_y = z_y[mask]
 
             num_disp = min(1000, len(pts_x))
-            disp_sub = np.random.choice(len(pts_x), size=num_disp, replace=False)
+            disp_sub = rng.choice(len(pts_x), size=num_disp, replace=False)
 
             ax2.scatter(
                 pts_x[disp_sub],

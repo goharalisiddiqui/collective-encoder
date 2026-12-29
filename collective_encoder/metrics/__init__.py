@@ -7,7 +7,8 @@ to the optimization process.
 """
 
 
-from collective_encoder.common.registry import define_kind, register, lazy_exports
+from collective_encoder.common.registry import define_kind, lazy_exports, register
+
 from .base import CEMetricBase
 
 define_kind("metrics", CEMetricBase)

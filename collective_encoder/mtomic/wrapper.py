@@ -2,7 +2,8 @@ from typing import Dict, List, Optional
 
 import torch
 from metatensor.torch import Labels, TensorBlock, TensorMap
-from metatomic.torch import ModelOutput, System, NeighborListOptions
+from metatomic.torch import ModelOutput, System
+
 
 class MetatomicCV(torch.nn.Module):
     """
@@ -21,9 +22,12 @@ class MetatomicCV(torch.nn.Module):
     model : torch.nn.Module
         The trained collective variable model (e.g., the encoder).
     """
-    def __init__(self, 
-                 dataprocessor: torch.nn.Module,
-                 model: torch.nn.Module):
+    def __init__(
+        self,
+        dataprocessor: torch.nn.Module,
+        model: torch.nn.Module,
+        num_outputs: Optional[int] = None,
+    ):
         """
         Initialize the Metatomic collective variable wrapper.
 
@@ -37,18 +41,27 @@ class MetatomicCV(torch.nn.Module):
             objects into the tensor representation expected by ``model``.
         model : torch.nn.Module
             Trained collective variable model (e.g., encoder) to evaluate.
+        num_outputs : int, optional
+            Explicit number of CV outputs for 0-atom PLUMED probes. When
+            omitted, inferred from ``model.latent_dim`` or
+            ``model.num_outputs`` (falling back to ``2``).
         """
         super().__init__()
         self.dataprocessor = dataprocessor
         self.model = model.eval()
         if hasattr(model, 'metaD'):
             self.model.metaD = True
-        self.num_outputs = 2
+        inferred_outputs = num_outputs
+        if inferred_outputs is None:
+            inferred_outputs = getattr(model, 'latent_dim', None)
+        if inferred_outputs is None:
+            inferred_outputs = getattr(model, 'num_outputs', None)
+        self.num_outputs = int(inferred_outputs) if inferred_outputs is not None else 2
 
         # self._nl_options = NeighborListOptions(
         #     cutoff=5.0, full_list=True, strict=True
         # )
-    
+
     # def requested_neighbor_lists(self) -> List[NeighborListOptions]:
     #     # request a neighbor list to be computed and stored in the system passed to
     #     # `forward`.
@@ -98,29 +111,33 @@ class MetatomicCV(torch.nn.Module):
 
         if outputs["features"].per_atom:
             raise NotImplementedError("per atom cv is not implemented")
-        
-        if len(systems[0].positions) == 0:
+
+        if len(systems) == 0 or len(systems[0].positions) == 0:
             # PLUMED will first call the model with 0 atoms to get the size of the
             # output, so we need to handle this case first
+            dev = systems[0].positions.device if len(systems) > 0 else torch.device("cpu")
+            dtype = systems[0].positions.dtype if len(systems) > 0 else torch.float64
             block = TensorBlock(
-                torch.ones((0, self.num_outputs), dtype=torch.float64) * 42.0,
-                samples=Labels("structure", torch.zeros((0, 1), dtype=torch.int32)),
+                torch.ones((0, self.num_outputs), dtype=dtype, device=dev) * 42.0,
+                samples=Labels("system", torch.zeros((0, 1), dtype=torch.int32, device=dev)),
                 components=[],
-                properties=Labels("cv", torch.arange(self.num_outputs).reshape(self.num_outputs, 1)),
+                properties=Labels("cv", torch.arange(self.num_outputs, dtype=torch.int32, device=dev).reshape(self.num_outputs, 1)),
             )
-            return {"features": TensorMap(keys=Labels("_", torch.tensor([[0]])), blocks=[block])}
-        
+            return {"features": TensorMap(keys=Labels("_", torch.tensor([[0]], dtype=torch.int32, device=dev)), blocks=[block])}
+
         model_input = self.dataprocessor(systems, outputs, selected_atoms)
         if len(model_input.shape) == 1:
             model_input = model_input.view(1, -1) # ensure batch dimension
         cv = self.model(model_input)
+        n_cv = int(cv.shape[-1])
+        dev = cv.device
 
         block = TensorBlock(
             values=cv,
-            samples=Labels("system", torch.arange(len(systems)).reshape(-1, 1)),
+            samples=Labels("system", torch.arange(len(systems), dtype=torch.int32, device=dev).reshape(-1, 1)),
             components=[],
-            properties=Labels("cv", torch.arange(self.num_outputs).reshape(self.num_outputs, 1)),
+            properties=Labels("cv", torch.arange(n_cv, dtype=torch.int32, device=dev).reshape(n_cv, 1)),
         )
         return {
-            "features": TensorMap(keys=Labels("_", torch.tensor([[0]])), blocks=[block])
+            "features": TensorMap(keys=Labels("_", torch.tensor([[0]], dtype=torch.int32, device=dev)), blocks=[block])
         }

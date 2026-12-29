@@ -1,14 +1,14 @@
 from abc import ABC, abstractmethod
-from typing import Dict, List, Any, Optional
+from typing import Any, Dict, List, Optional
 
+import gslibs.validation as gsv
 import numpy as np
-from sklearn.preprocessing import StandardScaler, MinMaxScaler
-import torch
-from torch.utils.data import ConcatDataset
 import pytorch_lightning as pl
+import torch
+from sklearn.preprocessing import MinMaxScaler, StandardScaler
+from torch.utils.data import ConcatDataset
 
 from collective_encoder.common.module import CEModule
-import gslibs.validation as gsv
 
 
 class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
@@ -27,7 +27,7 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
         Expected keys include:
 
         - ``train_size`` (int): Number of training samples (required).
-        - ``batch_size`` (int): Batch size for training (required).
+        - ``batch_size`` (int, optional): Batch size for training (default ``1``; emits a warning when omitted).
         - ``validation_size`` (int, optional): Number of validation samples (default ``0``).
         - ``val_batch_size`` (int, optional): Batch size for validation (default ``0``).
         - ``test_size`` (int, optional): Number of test samples (default ``0``).
@@ -37,6 +37,8 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
         - ``norm_type`` (str, optional): Normalization type, ``'standard'`` or ``'minmax'`` (default ``'standard'``).
         - ``num_workers`` (int, optional): Number of DataLoader worker processes (default ``1``).
         - ``persistent_workers`` (bool, optional): Whether to keep DataLoader worker processes alive across epochs when ``num_workers > 0`` (default ``True``).
+        - ``lag`` (int, optional): Non-negative time lag (in dataset frames) for predictive time-lagged training ``x_t -> x_{t+lag}``. Default ``0`` (standard static reconstruction). Requires a sequential split when ``lag > 0``.
+        - ``symmetric_lag`` (bool, optional): If ``True`` and ``lag > 0``, includes both forward ``(t -> t+lag)`` and backward ``(t+lag -> t)`` pairs in ``train_dataloader()`` for time-reversible equilibrium trajectories (default ``False``).
         - ``data_analysers`` (list of dict, optional): Analyser specifications run after data preparation (default ``None``).
     **kwargs : Any
         Additional runtime metadata keyword arguments forwarded to
@@ -47,8 +49,9 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
     _IDENTIFIER: str = None
     _COMPATIBLE_DATAREADERS: List[str] = []
     _COMPATIBLE_DATASETS: List[str] = []
-    _REQUIRED_ARGS = ['train_size', 'batch_size']
+    _REQUIRED_ARGS = ['train_size']
     _OPTIONAL_ARGS = {
+        'batch_size': 1,
         'validation_size': 0,
         'val_batch_size': 0,
         'test_size': 0,
@@ -58,6 +61,9 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
         'norm_type': 'standard',
         'num_workers': 1,
         'persistent_workers': True,
+        'drop_last': True,
+        'lag': 0,
+        'symmetric_lag': False,
         "data_analysers": None,
     }
 
@@ -86,6 +92,12 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
         pl.LightningDataModule.__init__(self)
         CEModule.__init__(self, args, **kwargs)
 
+        if args is None or "batch_size" not in args:
+            self.log_warn(
+                f"'batch_size' not specified for {self.__class__.__name__}; "
+                f"defaulting to batch_size={self.batch_size}."
+            )
+
         # Input validation
         gsv.check_int(
             non_negative=True,
@@ -98,6 +110,7 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
             predict_size=self.predict_size,
             predict_batch_size=self.predict_batch_size,
             num_workers=self.num_workers,
+            lag=self.lag,
         )
         if self.train_size + self.predict_size == 0:
             self.raise_error("At least one of train_size or predict_size must be greater than 0")
@@ -147,7 +160,7 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
         ``label_list``, and ``dl_cls``.
         """
         raise NotImplementedError("Subclasses must implement _create_datasets")
-    
+
     def ext_analyse_data(
         self,
         data_analysers: List[Dict[str, Any]],
@@ -174,9 +187,9 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
         if self.data_analysers is None:
             return
         self._call_analysers(self.data_analysers, metargs=self.get_run_args())
-    
-    def _call_analysers(self, 
-                        data_analysers: List[Dict[str, Any]], 
+
+    def _call_analysers(self,
+                        data_analysers: List[Dict[str, Any]],
                         metargs: Dict[str, Any]):
         """
         Instantiate and execute registered data analysers across non-empty splits.
@@ -199,7 +212,7 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
             analyser_cls = get_module("dataanalysers", analyser_type)
             analyser_args['datamodule_args'] = self.get_args()
             analyser_args['datamodule_labels_list'] = self.get_label_names()
-            analyser = analyser_cls(args=analyser_args, 
+            analyser = analyser_cls(args=analyser_args,
                                     **metargs)
             if self.train_data is not None and len(self.train_data) > 0:
                 analyser.write_data(self.train_data, label="train")
@@ -210,6 +223,106 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
             if self.predict_data is not None and len(self.predict_data) > 0:
                 analyser.write_data(self.predict_data, label="predict")
 
+    def _get_lag_settings(self):
+        """
+        Return validated ``(lag, symmetric_lag)`` settings for this DataModule.
+
+        Safe for older pickled checkpoints that do not define ``lag`` or
+        ``symmetric_lag`` attributes.
+
+        Returns
+        -------
+        tuple of (int, bool)
+            ``(lag, symmetric_lag)`` pair.
+
+        Raises
+        ------
+        ValueError
+            If ``lag`` is not a non-negative integer, or if ``lag > 0`` on a
+            non-sequential (randomly split) DataModule.
+        """
+        lag = getattr(self, "lag", 0)
+        if lag is None:
+            lag = 0
+        if isinstance(lag, bool) or not isinstance(lag, int) or lag < 0:
+            self.raise_error(
+                f"'lag' must be a non-negative integer >= 0, got {lag!r}.",
+                ValueError,
+            )
+        if lag > 0 and getattr(self, "sequential", True) is False:
+            self.raise_error(
+                "Time-lagged training (lag > 0) requires a sequential DataModule "
+                "split (sequential=True), because random splits destroy temporal ordering.",
+                ValueError,
+            )
+        symmetric_lag = bool(getattr(self, "symmetric_lag", False))
+        return lag, symmetric_lag
+
+    def _wrap_time_lagged(
+        self,
+        data,
+        apply_symmetric: bool = False,
+        split_name: Optional[str] = None,
+    ):
+        """
+        Wrap ``data`` in :class:`TimeLaggedDataset` when ``self.lag > 0``.
+
+        Preserves per-split frame indices and segment/species IDs when present
+        so time-lagged pairs never bridge across filtered frame gaps or
+        multi-species boundaries.
+
+        Parameters
+        ----------
+        data : torch.utils.data.Dataset
+            Base split dataset to optionally wrap.
+        apply_symmetric : bool, optional
+            Whether to honor ``self.symmetric_lag`` for this split (enabled for
+            training, disabled for validation/test). Default is ``False``.
+        split_name : str, optional
+            Split identifier (``"train"``, ``"val"``, ``"test"``, ``"predict"``)
+            used to look up per-split frame/segment metadata.
+
+        Returns
+        -------
+        torch.utils.data.Dataset
+            ``data`` unchanged when ``lag == 0``, or a :class:`TimeLaggedDataset`.
+        """
+        lag, symmetric_lag = self._get_lag_settings()
+        if lag == 0:
+            return data
+        from collective_encoder.datasets.time_lagged import TimeLaggedDataset
+
+        frame_indices = None
+        segment_ids = None
+        if split_name is not None:
+            split_frames = getattr(self, "_split_frame_indices", None)
+            if isinstance(split_frames, dict) and split_name in split_frames:
+                cand = split_frames[split_name]
+                if cand is not None and len(cand) == len(data):
+                    frame_indices = cand
+            split_segs = getattr(self, "_split_segment_ids", None)
+            if isinstance(split_segs, dict) and split_name in split_segs:
+                cand_seg = split_segs[split_name]
+                if cand_seg is not None and len(cand_seg) == len(data):
+                    segment_ids = cand_seg
+
+        # Fallback: extract species_id segment boundaries if present on dataset labels
+        if segment_ids is None and hasattr(data, "labels") and isinstance(data.labels, dict):
+            if "species_id" in data.labels and len(data.labels["species_id"]) == len(data):
+                sid_t = data.labels["species_id"]
+                if isinstance(sid_t, torch.Tensor):
+                    segment_ids = sid_t.detach().cpu().reshape(-1).tolist()
+                else:
+                    segment_ids = np.asarray(sid_t).reshape(-1).tolist()
+
+        return TimeLaggedDataset(
+            data,
+            lag=lag,
+            symmetric=(symmetric_lag and apply_symmetric),
+            frame_indices=frame_indices,
+            segment_ids=segment_ids,
+        )
+
     def _check_batch_sizes(self):
         """
         Default zero-valued optional batch sizes to their split sizes and validate bounds.
@@ -217,8 +330,15 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
         Raises
         ------
         ValueError
-            If any split's batch size exceeds the corresponding dataset split size.
+            If any split's batch size is invalid or exceeds the corresponding dataset split size.
         """
+        lag, symmetric_lag = self._get_lag_settings()
+
+        if self.train_size > 0 and self.batch_size <= 0:
+            self.raise_error(
+                f"Batch size must be > 0 when train_size > 0, got {self.batch_size}."
+            )
+
         if self.val_batch_size == 0:
             self.val_batch_size = self.validation_size
         if self.test_batch_size == 0:
@@ -226,7 +346,81 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
         if self.predict_batch_size == 0:
             self.predict_batch_size = self.predict_size
 
-        if self.batch_size > self.train_size:
+        # Adjust defaulted eval batch sizes if post-processors (e.g. FilterProcessor) reduced split lengths
+        if (
+            self.val_data is not None
+            and len(self.val_data) > 0
+            and self.val_batch_size > len(self.val_data)
+            and self.val_batch_size <= self.validation_size
+        ):
+            self.log_info(
+                f"Adjusting val_batch_size from {self.val_batch_size} to {len(self.val_data)} "
+                "to match filtered validation split length."
+            )
+            self.val_batch_size = len(self.val_data)
+        if (
+            self.test_data is not None
+            and len(self.test_data) > 0
+            and self.test_batch_size > len(self.test_data)
+            and self.test_batch_size <= self.test_size
+        ):
+            self.log_info(
+                f"Adjusting test_batch_size from {self.test_batch_size} to {len(self.test_data)} "
+                "to match filtered test split length."
+            )
+            self.test_batch_size = len(self.test_data)
+        if (
+            self.predict_data is not None
+            and len(self.predict_data) > 0
+            and self.predict_batch_size > len(self.predict_data)
+            and self.predict_batch_size <= self.predict_size
+        ):
+            self.predict_batch_size = len(self.predict_data)
+
+        if lag > 0:
+            if self.train_data is not None and len(self.train_data) > 0:
+                if lag >= len(self.train_data):
+                    self.raise_error(
+                        f"lag ({lag}) must be smaller than training split length ({len(self.train_data)})."
+                    )
+                train_lagged = self._wrap_time_lagged(
+                    self.train_data, apply_symmetric=True, split_name="train"
+                )
+                eff_train = len(train_lagged)
+                if self.batch_size > eff_train:
+                    self.raise_error(
+                        f"Batch size ({self.batch_size}) exceeds effective time-lagged training size ({eff_train})."
+                    )
+            if self.val_data is not None and len(self.val_data) > 0:
+                if lag >= len(self.val_data):
+                    self.raise_error(
+                        f"lag ({lag}) must be smaller than validation split length ({len(self.val_data)})."
+                    )
+                val_lagged = self._wrap_time_lagged(
+                    self.val_data, apply_symmetric=False, split_name="val"
+                )
+                eff_val = len(val_lagged)
+                if self.val_batch_size > eff_val and self.val_batch_size <= self.validation_size:
+                    self.log_info(
+                        f"Adjusting val_batch_size from {self.val_batch_size} to {eff_val} for lag={lag}."
+                    )
+                    self.val_batch_size = eff_val
+            if self.test_data is not None and len(self.test_data) > 0:
+                if lag >= len(self.test_data):
+                    self.raise_error(
+                        f"lag ({lag}) must be smaller than test split length ({len(self.test_data)})."
+                    )
+                test_lagged = self._wrap_time_lagged(
+                    self.test_data, apply_symmetric=False, split_name="test"
+                )
+                eff_test = len(test_lagged)
+                if self.test_batch_size > eff_test and self.test_batch_size <= self.test_size:
+                    self.log_info(
+                        f"Adjusting test_batch_size from {self.test_batch_size} to {eff_test} for lag={lag}."
+                    )
+                    self.test_batch_size = eff_test
+
+        if self.train_size > 0 and self.batch_size > self.train_size:
             self.raise_error("Batch size must be less than or equal to the training size")
         if self.validation_size > 0 and self.val_batch_size > self.validation_size:
             self.raise_error("Validation batch size must be less than or equal to the validation size")
@@ -270,7 +464,7 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
             New training batch size.
         """
         self.set_batch_sizes({'batch_size': batch_size})
-    
+
     def set_val_batch_size(self, val_batch_size: int):
         """
         Set the batch size for validation.
@@ -281,7 +475,7 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
             New validation batch size.
         """
         self.set_batch_sizes({'val_batch_size': val_batch_size})
-    
+
     def set_test_batch_size(self, test_batch_size: int):
         """
         Set the batch size for testing.
@@ -292,7 +486,7 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
             New test batch size.
         """
         self.set_batch_sizes({'test_batch_size': test_batch_size})
-    
+
     def set_predict_batch_size(self, predict_batch_size: int):
         """
         Set the batch size for prediction.
@@ -325,12 +519,27 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
         else:
             raise ValueError(f"Normalization type {self.norm_type} not supported")
 
-        # Collect normalization data from all available datasets
-        parts = [self.train_data.get_norm_data()]
-        if self.val_data:
-            parts.append(self.val_data.get_norm_data())
-        if self.test_data:
-            parts.append(self.test_data.get_norm_data())
+        def _to_scaler_numpy(arr: Any) -> np.ndarray:
+            if isinstance(arr, torch.Tensor):
+                t = arr.detach().cpu()
+                if t.dtype == torch.bfloat16:
+                    t = t.to(dtype=torch.float32)
+                return t.numpy()
+            return np.asarray(arr)
+
+        # Fit target scaler strictly on training data to avoid val/test leakage.
+        # Fall back to the first available non-empty split only when train_data is empty
+        # (e.g., prediction-only datamodules with train_size=0).
+        parts = []
+        if self.train_data is not None and len(self.train_data) > 0:
+            parts.append(_to_scaler_numpy(self.train_data.get_norm_data()))
+        else:
+            for fallback in (self.val_data, self.test_data, self.predict_data):
+                if fallback is not None and len(fallback) > 0:
+                    parts.append(_to_scaler_numpy(fallback.get_norm_data()))
+                    break
+        if not parts:
+            self.raise_error("No non-empty dataset split available to fit target scaler.")
         data_to_normalize = np.vstack(parts)
         data_to_normalize = data_to_normalize.reshape(data_to_normalize.shape[0], -1)  # Flatten if necessary
         self.target_scaler.fit(data_to_normalize)
@@ -363,6 +572,7 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
         batch_size,
         shuffle: bool = False,
         persistent_workers: Optional[bool] = None,
+        drop_last: Optional[bool] = None,
     ):
         """
         Create a DataLoader for the given dataset using ``self.dl_cls`` or PyTorch's default.
@@ -380,6 +590,9 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
             ``self.num_workers > 0``. When ``None``, defaults to
             ``self.persistent_workers`` (``True``). Always forced to ``False``
             when ``self.num_workers == 0``.
+        drop_last : bool, optional
+            Whether to drop the final incomplete batch. Defaults to ``False``
+            when ``None``.
 
         Returns
         -------
@@ -391,12 +604,13 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
             if persistent_workers is None
             else bool(persistent_workers)
         ) and self.num_workers > 0
+        use_drop_last = False if drop_last is None else bool(drop_last)
         loader_cls = torch.utils.data.DataLoader if self.dl_cls is None else self.dl_cls
         return loader_cls(
             data,
             batch_size=batch_size,
             shuffle=shuffle,
-            drop_last=True,
+            drop_last=use_drop_last,
             num_workers=self.num_workers,
             pin_memory=torch.cuda.is_available(),
             persistent_workers=use_persistent,
@@ -409,9 +623,22 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
         Returns
         -------
         torch.utils.data.DataLoader
-            Shuffled DataLoader over ``self.train_data``.
+            Shuffled DataLoader over ``self.train_data`` (wrapped in
+            :class:`TimeLaggedDataset` when ``lag > 0``).
         """
-        return self.get_dataloader(self.train_data, self.batch_size, shuffle=True)
+        use_drop_last = bool(getattr(self, "drop_last", True))
+        train_ds = self._wrap_time_lagged(
+            self.train_data, apply_symmetric=True, split_name="train"
+        )
+        if use_drop_last and 0 < len(train_ds) < self.batch_size:
+            self.log_warn(
+                f"Training dataset length ({len(train_ds)}) is smaller than "
+                f"batch_size ({self.batch_size}); disabling drop_last to avoid 0 batches."
+            )
+            use_drop_last = False
+        return self.get_dataloader(
+            train_ds, self.batch_size, shuffle=True, drop_last=use_drop_last
+        )
 
     def val_dataloader(self):
         """
@@ -420,7 +647,8 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
         Returns
         -------
         torch.utils.data.DataLoader
-            Non-shuffled DataLoader over ``self.val_data``.
+            Non-shuffled DataLoader over ``self.val_data`` (wrapped in
+            :class:`TimeLaggedDataset` when ``lag > 0``).
 
         Raises
         ------
@@ -429,7 +657,12 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
         """
         if self.val_data is None or len(self.val_data) == 0:
             raise ValueError("Validation data is not available")
-        return self.get_dataloader(self.val_data, self.val_batch_size, shuffle=False)
+        val_ds = self._wrap_time_lagged(
+            self.val_data, apply_symmetric=False, split_name="val"
+        )
+        return self.get_dataloader(
+            val_ds, self.val_batch_size, shuffle=False, drop_last=False
+        )
 
     def test_dataloader(self):
         """
@@ -438,7 +671,8 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
         Returns
         -------
         torch.utils.data.DataLoader
-            Non-shuffled DataLoader over ``self.test_data``.
+            Non-shuffled DataLoader over ``self.test_data`` (wrapped in
+            :class:`TimeLaggedDataset` when ``lag > 0``).
 
         Raises
         ------
@@ -447,18 +681,38 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
         """
         if self.test_data is None or len(self.test_data) == 0:
             raise ValueError("Test data is not available")
-        return self.get_dataloader(self.test_data, self.test_batch_size, shuffle=False)
+        test_ds = self._wrap_time_lagged(
+            self.test_data, apply_symmetric=False, split_name="test"
+        )
+        return self.get_dataloader(
+            test_ds, self.test_batch_size, shuffle=False, drop_last=False
+        )
 
     def predict_dataloader(self):
         """
-        Return the prediction DataLoader yielding all prediction samples in one batch.
+        Return the prediction DataLoader over ``self.predict_data``.
+
+        Uses ``self.predict_batch_size`` when positive, falling back to the
+        full prediction split length.
 
         Returns
         -------
         torch.utils.data.DataLoader
             Non-shuffled DataLoader over ``self.predict_data``.
+
+        Raises
+        ------
+        ValueError
+            If prediction data is ``None`` or empty.
         """
-        return self.get_dataloader(self.predict_data, len(self.predict_data), shuffle=False)
+        if self.predict_data is None or len(self.predict_data) == 0:
+            raise ValueError("Predict data is not available")
+        bs = int(getattr(self, "predict_batch_size", 0) or 0)
+        if bs <= 0:
+            bs = len(self.predict_data)
+        return self.get_dataloader(
+            self.predict_data, bs, shuffle=False, drop_last=False
+        )
 
     def full_dataloader(self):
         """
@@ -470,13 +724,14 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
             Non-shuffled DataLoader spanning train, validation, test, and
             prediction splits.
         """
-        all_data = self.train_data
-        if self.val_data is not None and len(self.val_data) > 0:
-            all_data = torch.utils.data.ConcatDataset([all_data, self.val_data])
-        if self.test_data is not None and len(self.test_data) > 0:
-            all_data = torch.utils.data.ConcatDataset([all_data, self.test_data])
-        if self.predict_data is not None and len(self.predict_data) > 0:
-            all_data = torch.utils.data.ConcatDataset([all_data, self.predict_data])
+        parts = [
+            ds
+            for ds in (self.train_data, self.val_data, self.test_data, self.predict_data)
+            if ds is not None and len(ds) > 0
+        ]
+        if not parts:
+            self.raise_error("No non-empty dataset splits are available for full_dataloader.")
+        all_data = parts[0] if len(parts) == 1 else torch.utils.data.ConcatDataset(parts)
         return self.get_dataloader(
             all_data, len(all_data), shuffle=False, persistent_workers=False
         )
@@ -544,26 +799,37 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
 
     def get_scaler_var(self):
         """
-        Return the per-feature variance from the fitted target scaler.
+        Return the per-feature variance (or squared scale) from the fitted target scaler.
 
         Returns
         -------
         numpy.ndarray
-            Variance array ``target_scaler.var_``.
+            ``target_scaler.var_`` for ``'standard'`` scaling, or
+            ``target_scaler.data_range_ ** 2`` for ``'minmax'`` scaling.
         """
         self.fit_target_scaler()
+        if self.norm_type == 'minmax':
+            return self.target_scaler.data_range_ ** 2
         return self.target_scaler.var_
 
     def get_scaler_scale(self):
         """
-        Return the per-feature scale factor from the fitted target scaler.
+        Return the per-feature scale divisor from the fitted target scaler.
 
         Returns
         -------
         numpy.ndarray
-            Scale array ``target_scaler.scale_``.
+            ``data_range_`` (``max - min``, with ``0.0`` replaced by ``1.0`` for
+            constant features to prevent division-by-zero ``NaN``s) for
+            ``'minmax'`` scaling, or ``scale_`` (standard deviation) for
+            ``'standard'`` scaling, so
+            ``(x - get_scaler_mean()) / get_scaler_scale()`` normalizes inputs
+            consistently for both scaler types.
         """
         self.fit_target_scaler()
+        if self.norm_type == 'minmax':
+            data_range = np.asarray(self.target_scaler.data_range_, dtype=np.float64)
+            return np.where(data_range == 0.0, 1.0, data_range)
         return self.target_scaler.scale_
 
     # Dataset information methods
@@ -582,19 +848,28 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
         """
         Return the combined train, validation, and test dataset for full-data operations.
 
+        Skips ``None`` or empty splits (e.g. ``[]``) so single-split DataModules
+        return their raw :class:`BaseDataset` instance directly rather than a
+        :class:`ConcatDataset` wrapper.
+
         Returns
         -------
         torch.utils.data.Dataset
-            ``self.train_data`` when it is the only split, otherwise a
-            :class:`torch.utils.data.ConcatDataset` of available splits.
+            The single non-empty split dataset when only one split is populated,
+            otherwise a :class:`torch.utils.data.ConcatDataset` of all non-empty
+            splits.
         """
-        parts = [self.train_data]
-        if self.val_data is not None:
-            parts.append(self.val_data)
-        if self.test_data is not None:
-            parts.append(self.test_data)
-        return ConcatDataset(parts) if len(parts) > 1 else parts[0]
-    
+        parts = [
+            ds
+            for ds in (self.train_data, self.val_data, self.test_data)
+            if ds is not None and len(ds) > 0
+        ]
+        if len(parts) == 1:
+            return parts[0]
+        if len(parts) > 1:
+            return ConcatDataset(parts)
+        return self.train_data
+
     def get_any_dataset(self):
         """
         Return the first non-empty dataset split among train, val, test, and predict.
@@ -619,7 +894,7 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
             return self.predict_data
         else:
             self.raise_error("No datasets are available to return")
-    
+
     def get_train_dataset(self):
         """
         Return the training dataset.
@@ -630,7 +905,7 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
             The training dataset split.
         """
         return self.train_data
-    
+
     def get_val_dataset(self):
         """
         Return the validation dataset.
@@ -674,7 +949,7 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
             Number of DataLoader worker processes.
         """
         self.num_workers = num_workers
-    
+
     def get_label_names(self) -> List[str]:
         """
         Return the names of the label columns produced by the labeler.
@@ -744,7 +1019,7 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
             raise ValueError(f"Datareader type {datareader_id} is not compatible "
                              f"with {type(self).__name__}, which supports "
                              f"{compatible_datareaders}")
-    
+
     def check_dataset_compatibility(self, dataset_id : str):
         """
         Check if the provided dataset type is compatible with this DataModule.
@@ -764,4 +1039,3 @@ class BaseDataModule(CEModule, pl.LightningDataModule, ABC):
             raise ValueError(f"Dataset type {dataset_id} is not compatible "
                              f"with {type(self).__name__}, which supports "
                              f"{compatible_datasets}")
-    

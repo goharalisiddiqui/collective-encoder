@@ -1,5 +1,6 @@
-from typing import Dict
 import logging
+from typing import Dict
+
 import numpy as np
 
 _log = logging.getLogger(__name__)
@@ -9,7 +10,7 @@ def soap_modifications(dataset_args: Dict, datareader) -> Dict:
     if dataset_args.get("atoms_selections") is None:
         return dataset_args
 
-    u = datareader.univ
+    u = datareader.u
     mol = datareader.mol
     selected_indices = []
 
@@ -33,6 +34,7 @@ def soap_modifications(dataset_args: Dict, datareader) -> Dict:
                 )
             selected_indices.append(int(mol_index[0]))
 
-    dataset_args["selected_atoms"] = dataset_args.get("selected_atoms", []) + selected_indices
+    existing_selected = dataset_args.get("selected_atoms") or []
+    dataset_args["selected_atoms"] = list(existing_selected) + selected_indices
     del dataset_args["atoms_selections"]
     return dataset_args

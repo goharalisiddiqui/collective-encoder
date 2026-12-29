@@ -1,30 +1,38 @@
 from typing import Any, Dict, List, Optional
 
 import numpy as np
-
 import torch
-from torch import nn, Tensor
+from torch import Tensor, nn
 
 from collective_encoder import TENSOR_PRECISION
-from .mp_modules import ScalarFeatureEmbedding, AttentionMP
+
+from .mp_modules import (
+    AttentionMP,
+    ScalarFeatureEmbedding,
+    apply_norm,
+    build_activation,
+    build_norm_layer,
+)
+
 
 class BondGraphDecoder(nn.Module):
     """Bond-based message passing GNN decoder with multi-head attention.
 
     Steps:
-      1. During initialization, a precomputed graph template is provided.
-      2. The distance feature of the edge attributes is first embedded using
-         radial basis functions.
-      3. All node and edge features are embedded using individual MLPs like
-         the encoder.
-      4. L attention message passing layers (each with BatchNorm and ELU) are
-         applied to the template graph.
-      5. The template encoding steps are computed once during initialization
-         when ``precompute=True``.
-      6. During the forward pass, the latent vector for the batch is
-         concatenated with the encoded template node features for selected
-         bond, angle, and dihedral tuples.
-      7. Separate MLP heads map each concatenated representation to scalar
+      1. During initialization, a molecular template graph (or per-species
+         templates) is stored as device-portable buffers.
+      2. The distance feature of the edge attributes is embedded using radial
+         basis functions.
+      3. All node and edge features are embedded using individual MLPs, and
+         node embeddings are linearly projected to ``hidden_dim`` (optionally
+         augmented with learnable per-atom ID embeddings to break 1-WL
+         symmetry).
+      4. L Pre-Norm residual attention message passing layers are evaluated
+         dynamically during ``forward`` with gradients enabled so the template
+         GNN is trained end-to-end.
+      5. The latent vector for the batch is concatenated with the encoded
+         template node features for selected bond, angle, and dihedral tuples.
+      6. Separate MLP heads map each concatenated representation to scalar
          predictions for bond distances, angles, and dihedral cosines/sines.
 
     Parameters
@@ -61,9 +69,6 @@ class BondGraphDecoder(nn.Module):
         Maximum center value for radial basis functions.
     rbf_gamma : float, default=10.0
         Width (inverse variance) parameter for radial basis functions.
-    precompute : bool, default=True
-        Whether to precompute the structural embedding of the template graph
-        at initialization.
     out_labels : list of str, default=['bond_dist', 'angle', 'dihedral_cos', 'dihedral_sin']
         Output dictionary keys corresponding to bond distance, angle,
         dihedral cosine, and dihedral sine predictions.
@@ -75,6 +80,14 @@ class BondGraphDecoder(nn.Module):
     species_label_indices : dict of int to tuple, optional
         Mapping from species identifier to ``(bond_index, angle_index,
         torsion_index)`` tuples for multi-species decoding.
+    norm_type : str, default="layer"
+        Normalization type for template GNN layers (``"layer"``, ``"graph"``,
+        ``"batch"``, or ``"none"``).
+    activation : str, default="silu"
+        Activation function name used across the template GNN and MLP heads.
+    use_atom_id_embedding : bool, default=True
+        Whether to add learnable per-atom ID embeddings to break 1-WL
+        topological symmetry.
     """
     def __init__(
         self,
@@ -93,13 +106,19 @@ class BondGraphDecoder(nn.Module):
         rbf_min: float = 0.0,
         rbf_max: float = 4.0,
         rbf_gamma: float = 10.0,
-        precompute: bool = True,
-        out_labels: List[str] = ['bond_dist', 'angle', 'dihedral_cos', 'dihedral_sin'],
+        out_labels: Optional[List[str]] = None,
         dtype=TENSOR_PRECISION,
         species_templates: Optional[Dict[int, Any]] = None,
         species_label_indices: Optional[Dict[int, tuple]] = None,
+        norm_type: str = "layer",
+        activation: str = "silu",
+        use_atom_id_embedding: bool = True,
     ):
-        """Initialize the bond-graph decoder, template embeddings, and MLP heads.
+        """Initialize the bond-graph decoder, template buffers, and MLP heads.
+
+        Template graphs are always encoded dynamically during :meth:`forward`
+        with gradients enabled using Pre-Norm residual attention layers so the
+        decoder GNN is trained end-to-end.
 
         Parameters
         ----------
@@ -134,8 +153,6 @@ class BondGraphDecoder(nn.Module):
             Maximum center value for radial basis functions.
         rbf_gamma : float, default=10.0
             Width parameter controlling the decay rate of the RBFs.
-        precompute : bool, default=True
-            Whether to precompute and cache the template node representations.
         out_labels : list of str, default=['bond_dist', 'angle', 'dihedral_cos', 'dihedral_sin']
             Keys used in the output dictionary for bond distance, angle,
             dihedral cosine, and dihedral sine predictions.
@@ -146,6 +163,17 @@ class BondGraphDecoder(nn.Module):
         species_label_indices : dict of int to tuple, optional
             Per-species ``(bond_index, angle_index, torsion_index)`` mappings
             for multi-species decoding.
+        norm_type : str, default="layer"
+            Normalization type for template GNN layers (``"layer"``,
+            ``"graph"``, ``"batch"``, or ``"none"``).
+        activation : str, default="silu"
+            Activation function name used across the template GNN and MLP
+            prediction heads.
+        use_atom_id_embedding : bool, default=True
+            If ``True``, add learnable per-atom index embeddings (per species
+            when running in multi-species mode) to break 1-WL topological
+            symmetry on automorphic atoms such as aromatic rings and methyl
+            hydrogens.
         """
         super().__init__()
         self.latent_dim = latent_dim
@@ -161,46 +189,62 @@ class BondGraphDecoder(nn.Module):
         self.dropout_mlp = dropout_mlp
         self.final_mlp_layers = final_mlp_layers
         self.rbf_dim = rbf_dim
-        self.register_buffer('rbf_centers', torch.linspace(rbf_min, rbf_max, rbf_dim))
+        self.register_buffer(
+            'rbf_centers', torch.linspace(rbf_min, rbf_max, rbf_dim, dtype=dtype)
+        )
         self.rbf_gamma = rbf_gamma
-        self.precompute = precompute
-        self.out_labels = out_labels
+        self.out_labels = (
+            list(out_labels)
+            if out_labels is not None
+            else ['bond_dist', 'angle', 'dihedral_cos', 'dihedral_sin']
+        )
         self.dtype = dtype
+        self.norm_type = norm_type
+        self.activation_name = activation
+        self.use_atom_id_embedding = bool(use_atom_id_embedding)
 
         # ---------- Template graph processing ----------
         edge_features = self._extract_template_edge_features(template_data)
 
         # Per-feature MLP embedding for nodes and edges
-        self.node_embed = ScalarFeatureEmbedding(in_dim=template_data.x.size(1), 
-                                                 out_dim=node_embed_dim, 
-                                                 dtype=dtype)
-        self.edge_embed = ScalarFeatureEmbedding(in_dim=edge_features.size(1), 
-                                                 out_dim=edge_embed_dim, 
-                                                 dtype=dtype)
+        self.node_embed = ScalarFeatureEmbedding(
+            in_dim=template_data.x.size(1),
+            out_dim=node_embed_dim,
+            activation=build_activation(activation),
+            dtype=dtype,
+        )
+        self.edge_embed = ScalarFeatureEmbedding(
+            in_dim=edge_features.size(1),
+            out_dim=edge_embed_dim,
+            activation=build_activation(activation),
+            dtype=dtype,
+        )
 
-        self.node_dim = node_embed_dim #* template_data.x.size(1)
-        self.edge_dim = edge_embed_dim #* edge_features.size(1)
-        # Attention message passing layers (edge_dim = hidden_dim after embedding)
+        self.node_dim = node_embed_dim
+        self.edge_dim = edge_embed_dim
+
+        self.input_proj = nn.Linear(self.node_dim, hidden_dim, dtype=dtype)
         self.mp_layers = nn.ModuleList([
-            AttentionMP(node_feat_dim=self.node_dim if i == 0 else hidden_dim, 
-                        edge_feat_dim=self.edge_dim, 
-                        hidden_dim=hidden_dim, 
-                        heads=heads, 
-                        dropout=dropout_mp,
-                        dtype=dtype
-                        )
-            for i in range(num_layers)
+            AttentionMP(
+                node_feat_dim=hidden_dim,
+                edge_feat_dim=self.edge_dim,
+                hidden_dim=hidden_dim,
+                heads=heads,
+                dropout=dropout_mp,
+                dtype=dtype,
+            )
+            for _ in range(num_layers)
         ])
-        self.bns = nn.ModuleList([nn.BatchNorm1d(hidden_dim, dtype=dtype) for _ in range(num_layers)])
-        self.elu = nn.ELU()
+        self.norms = nn.ModuleList(
+            [build_norm_layer(norm_type, hidden_dim, dtype=dtype) for _ in range(num_layers)]
+        )
+        self.final_norm = build_norm_layer(norm_type, hidden_dim, dtype=dtype)
+        self.act = build_activation(activation)
 
-        # Precompute structural embedding (optional)
-        if precompute:
-            h = self._encode_template_graph(template_data, edge_features)
-            self.register_buffer('template_node_repr', h)
-        else:
-            self.template_node_repr = None  # type: ignore
-        # Always store processed edge features for reuse
+        # Always store template graph buffers for end-to-end dynamic encoding
+        self.register_buffer(
+            'template_x', template_data.x.clone().detach().to(dtype)
+        )
         self.register_buffer('template_edge_features', edge_features)
         self.register_buffer('template_edge_index', template_data.edge_index.clone())
 
@@ -213,6 +257,22 @@ class BondGraphDecoder(nn.Module):
             and species_label_indices is not None
             and len(species_templates) > 1
         )
+
+        # Instantiate only the active atom-ID embedding table(s) to avoid
+        # unused parameters in DDP (find_unused_parameters=False).
+        if self.use_atom_id_embedding and not self.is_multispecies:
+            self.atom_id_embed = nn.Embedding(
+                template_data.x.size(0), hidden_dim, dtype=dtype
+            )
+            nn.init.normal_(self.atom_id_embed.weight, mean=0.0, std=0.02)
+        else:
+            self.atom_id_embed = None
+
+        if self.use_atom_id_embedding and self.is_multispecies:
+            self.species_atom_id_embeds = nn.ModuleDict()
+        else:
+            self.species_atom_id_embeds = None
+
         if species_templates and species_label_indices:
             for sid, s_tmpl in species_templates.items():
                 sid_int = int(sid)
@@ -221,8 +281,21 @@ class BondGraphDecoder(nn.Module):
                 self.species_angle_index[sid_int] = np.array(s_lbl[1])
                 self.species_torsion_index[sid_int] = np.array(s_lbl[2])
                 s_edge_feats = self._extract_template_edge_features(s_tmpl)
-                s_h = self._encode_template_graph(s_tmpl, s_edge_feats)
-                self.register_buffer(f"template_node_repr_sp_{sid_int}", s_h)
+                self.register_buffer(
+                    f"template_x_sp_{sid_int}",
+                    s_tmpl.x.clone().detach().to(dtype),
+                )
+                self.register_buffer(
+                    f"template_edge_features_sp_{sid_int}", s_edge_feats
+                )
+                self.register_buffer(
+                    f"template_edge_index_sp_{sid_int}",
+                    s_tmpl.edge_index.clone(),
+                )
+                if self.species_atom_id_embeds is not None:
+                    emb = nn.Embedding(s_tmpl.x.size(0), hidden_dim, dtype=dtype)
+                    nn.init.normal_(emb.weight, mean=0.0, std=0.02)
+                    self.species_atom_id_embeds[str(sid_int)] = emb
 
             self.max_bonds = max(len(v) for v in self.species_bond_index.values())
             self.max_angles = max(len(v) for v in self.species_angle_index.values())
@@ -244,12 +317,13 @@ class BondGraphDecoder(nn.Module):
 
         def head(in_dim, n_layers=2):
             layers = []
+            cur_dim = in_dim
             for _ in range(n_layers):
-                layers.append(nn.Linear(in_dim, hidden_dim, dtype=dtype))
-                layers.append(nn.ELU())
+                layers.append(nn.Linear(cur_dim, hidden_dim, dtype=dtype))
+                layers.append(build_activation(activation))
                 layers.append(nn.Dropout(dropout_mlp))
-                in_dim = hidden_dim
-            layers.append(nn.Linear(hidden_dim, 1, dtype=dtype))
+                cur_dim = hidden_dim
+            layers.append(nn.Linear(cur_dim, 1, dtype=dtype))
             return nn.Sequential(*layers)
 
         self.bond_head = head(bond_in, final_mlp_layers)
@@ -285,28 +359,85 @@ class BondGraphDecoder(nn.Module):
         bond_rbf = self._rbf_embed(bond_len)
         return torch.cat([bond_types, bond_rbf], dim=-1)
 
-    def _encode_template_graph(self, template_data, edge_features: Tensor) -> Tensor:
-        """Compute static atom node embeddings for a template graph.
+    def _get_atom_id_embedding(
+        self,
+        num_atoms: int,
+        device: torch.device,
+        species_id: Optional[int] = None,
+    ) -> Optional[Tensor]:
+        """Return learnable per-atom index embeddings for symmetry breaking.
 
         Parameters
         ----------
-        template_data : torch_geometric.data.Data
-            Template graph containing node features ``x`` and ``edge_index``.
+        num_atoms : int
+            Number of atoms in the template graph.
+        device : torch.device
+            Device on which to place atom index embeddings.
+        species_id : int, optional
+            Species identifier used to select a species-specific embedding
+            table in multi-species mode.
+
+        Returns
+        -------
+        torch.Tensor or None
+            Atom index embeddings of shape ``(num_atoms, hidden_dim)`` when
+            ``use_atom_id_embedding=True``, else ``None``.
+        """
+        if not self.use_atom_id_embedding:
+            return None
+        emb_layer = None
+        if (
+            species_id is not None
+            and self.species_atom_id_embeds is not None
+            and str(int(species_id)) in self.species_atom_id_embeds
+        ):
+            emb_layer = self.species_atom_id_embeds[str(int(species_id))]
+        elif self.atom_id_embed is not None:
+            emb_layer = self.atom_id_embed
+        if emb_layer is None:
+            return None
+        atom_ids = torch.arange(num_atoms, device=device, dtype=torch.long)
+        return emb_layer(atom_ids)
+
+    def _run_template_mp(
+        self,
+        x: Tensor,
+        edge_index: Tensor,
+        edge_features: Tensor,
+        species_id: Optional[int] = None,
+    ) -> Tensor:
+        """Run template embeddings and Pre-Norm residual message passing layers.
+
+        Parameters
+        ----------
+        x : torch.Tensor
+            Template node features of shape ``(N, node_in_dim)``.
+        edge_index : torch.Tensor
+            Template connectivity in COO format of shape ``(2, E)``.
         edge_features : torch.Tensor
-            Processed edge feature tensor of shape ``(E, 5 + rbf_dim)``.
+            Processed edge features of shape ``(E, 5 + rbf_dim)``.
+        species_id : int, optional
+            Species identifier for selecting species-specific atom-ID
+            embeddings when ``use_atom_id_embedding=True``.
 
         Returns
         -------
         torch.Tensor
-            Encoded node representations of shape ``(N, hidden_dim)``.
+            Encoded template node embeddings of shape ``(N, hidden_dim)``.
         """
-        with torch.no_grad():
-            h = self.node_embed(template_data.x)
-            e = self.edge_embed(edge_features)
-            for mp, bn in zip(self.mp_layers, self.bns):
-                h = mp(h, template_data.edge_index, e)
-                h = bn(h)
-                h = self.elu(h)
+        h = self.input_proj(self.node_embed(x))
+        e = self.edge_embed(edge_features)
+        batch = torch.zeros(x.size(0), dtype=torch.long, device=x.device)
+        atom_emb = self._get_atom_id_embedding(
+            x.size(0), x.device, species_id=species_id
+        )
+        if atom_emb is not None:
+            h = h + atom_emb
+
+        for mp, norm in zip(self.mp_layers, self.norms):
+            h_in = self.act(apply_norm(norm, h, batch))
+            h = h + mp(h_in, edge_index, e)
+        h = apply_norm(self.final_norm, h, batch)
         return h
 
     # ------------------------------------------------------------------
@@ -329,12 +460,12 @@ class BondGraphDecoder(nn.Module):
 
     # ------------------------------------------------------------------
     def _compute_template_repr(self, device, species_id: Optional[int] = None):
-        """Retrieve precomputed template node embeddings on the target device.
+        """Dynamically compute differentiable template node embeddings on ``device``.
 
         Parameters
         ----------
         device : torch.device or str
-            Target device to which the template node embeddings are moved.
+            Target device on which template node embeddings are computed.
         species_id : int, optional
             Species identifier used to select a species-specific template
             buffer when available.
@@ -342,20 +473,20 @@ class BondGraphDecoder(nn.Module):
         Returns
         -------
         torch.Tensor
-            Precomputed template node embeddings of shape ``(N, hidden_dim)``
-            located on ``device``.
-
-        Raises
-        ------
-        RuntimeError
-            If template node representations were not precomputed.
+            Template node embeddings of shape ``(N, hidden_dim)`` located on
+            ``device``.
         """
-        if species_id is not None and hasattr(self, f"template_node_repr_sp_{int(species_id)}"):
-            return getattr(self, f"template_node_repr_sp_{int(species_id)}").to(device)
-        if self.template_node_repr is not None:
-            return self.template_node_repr.to(device)
-        x = self.node_embed(self.template_edge_index.new_tensor([]))
-        raise RuntimeError("Dynamic (non-precomputed) template representation not implemented.")
+        if species_id is not None and hasattr(self, f"template_x_sp_{int(species_id)}"):
+            sid_int = int(species_id)
+            t_x = getattr(self, f"template_x_sp_{sid_int}").to(device)
+            t_ei = getattr(self, f"template_edge_index_sp_{sid_int}").to(device)
+            t_ef = getattr(self, f"template_edge_features_sp_{sid_int}").to(device)
+            return self._run_template_mp(t_x, t_ei, t_ef, species_id=sid_int)
+
+        t_x = self.template_x.to(device)
+        t_ei = self.template_edge_index.to(device)
+        t_ef = self.template_edge_features.to(device)
+        return self._run_template_mp(t_x, t_ei, t_ef, species_id=None)
 
     def _decode_with_template(
         self,
@@ -503,6 +634,6 @@ class BondGraphDecoder(nn.Module):
             sub_preds = self._decode_with_template(latent[mask], t_h, b_idx, a_idx, d_idx)
             for k, v in sub_preds.items():
                 if v.size(1) > 0:
-                    preds[k][mask, : v.size(1)] = v
+                    preds[k][mask, : v.size(1)] = v.to(dtype=preds[k].dtype)
 
         return preds

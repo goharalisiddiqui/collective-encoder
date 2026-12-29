@@ -1,5 +1,5 @@
-from abc import ABC, abstractmethod
 import os
+from abc import ABC, abstractmethod
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 import torch
@@ -8,8 +8,8 @@ from torch_geometric.data import Data
 
 from collective_encoder import TENSOR_PRECISION
 from collective_encoder.common.module import CEModule
-from collective_encoder.metrics.mae import CEMetricMAE
 from collective_encoder.common.registry import get_module
+from collective_encoder.metrics.mae import CEMetricMAE
 
 
 class CEModelBase(nn.Module, CEModule, ABC):
@@ -107,8 +107,32 @@ class CEModelBase(nn.Module, CEModule, ABC):
         self.test_plotters = []
 
     # ------------------------------------------------------------------
-    # Normalization
+    # Normalization & Dtype Helpers
     # ------------------------------------------------------------------
+
+    def _get_model_dtype(self) -> torch.dtype:
+        """
+        Infer the active floating-point dtype of the model's parameters or buffers.
+
+        Inspects the first floating-point parameter in ``self.parameters()``,
+        falling back to ``self.Mean.dtype`` and finally ``self.dtype``. This
+        prevents Float/Double mismatches when ``LightningModule._dtype``
+        defaults to ``torch.get_default_dtype()`` while submodules allocate
+        parameters with ``TENSOR_PRECISION``.
+
+        Returns
+        -------
+        torch.dtype
+            Active floating-point dtype of the model.
+        """
+        for param in self.parameters():
+            if param.is_floating_point():
+                return param.dtype
+        mean_buf = getattr(self, "Mean", None)
+        if isinstance(mean_buf, torch.Tensor) and mean_buf.is_floating_point():
+            return mean_buf.dtype
+        dtype = getattr(self, "dtype", TENSOR_PRECISION)
+        return dtype if isinstance(dtype, torch.dtype) else TENSOR_PRECISION
 
     @abstractmethod
     def get_norm_len(self) -> int:
@@ -161,14 +185,15 @@ class CEModelBase(nn.Module, CEModule, ABC):
             Mean = dm.get_scaler_mean()
             Range = dm.get_scaler_scale()
             device = next(self.parameters()).device if list(self.parameters()) else self.Mean.device
-            Mean = torch.tensor(Mean, device=device, dtype=self.dtype)
-            Range = torch.tensor(Range, device=device, dtype=self.dtype)
+            model_dtype = self._get_model_dtype()
+            Mean = torch.tensor(Mean, device=device, dtype=model_dtype)
+            Range = torch.tensor(Range, device=device, dtype=model_dtype)
             Range = Range.clone()
             Range[Range == 0.0] = 1.0
             self._validate_norm_sizes(Mean, Range)
             self.Mean = Mean
             self.Range = Range
-            self.normSet = torch.tensor(True, dtype=torch.bool)
+            self.normSet = torch.tensor(True, dtype=torch.bool, device=device)
             self.log_msg("Normalization buffers set from datamodule scaler.")
 
     def normalize(self, x: Union[torch.Tensor, Data]) -> Union[torch.Tensor, Data]:
@@ -461,13 +486,30 @@ class CEModelBase(nn.Module, CEModule, ABC):
         from collective_encoder.common.registry import get_module
 
         initialized_plotters = []
-        for name, args in self.test_plotters:
+        active_logger = None
+        for lg in getattr(self, "loggers", None) or []:
+            if type(lg).__name__ == "WandbLogger":
+                active_logger = lg
+                break
+        if active_logger is None and hasattr(self, "logger"):
+            active_logger = self.logger
+
+        for entry in list(self.test_plotters):
+            if not isinstance(entry, tuple):
+                # Already instantiated from a previous test() invocation
+                if hasattr(entry, "start") and callable(entry.start):
+                    entry.start()
+                initialized_plotters.append(entry)
+                continue
+            name, args = entry
             try:
                 plotter_cls = get_module("testplotters", name)
                 plotter_args = (args or {}).copy()
-                if hasattr(self, "logger"):
-                    plotter_args["logger"] = self.logger
+                if active_logger is not None:
+                    plotter_args["logger"] = active_logger
                 plotter = plotter_cls(plotter_args, **self.get_run_args())
+                if hasattr(plotter, "start") and callable(plotter.start):
+                    plotter.start()
                 initialized_plotters.append(plotter)
             except Exception as e:
                 self.log_exception(f"Test plotter '{name}' failed to initialize: {e}", RuntimeError)
@@ -514,6 +556,8 @@ class CEModelBase(nn.Module, CEModule, ABC):
 
         label_names = dm.get_label_names() if dm else []
         if isinstance(labels, torch.Tensor):
+            if labels.ndim == 1:
+                labels = labels.unsqueeze(1)
             if len(label_names) != labels.shape[1]:
                 self.raise_error(
                     f"Number of label names ({len(label_names)}) "
@@ -607,15 +651,17 @@ class CEModelBase(nn.Module, CEModule, ABC):
         for name, func in funcs.items():
             result, result_meta = func(inp, latent, output, labels, meta)
             results[name] = result
-            if hasattr(self, "log"):
+            if hasattr(self, "log") and getattr(self, "_trainer", None) is not None:
                 if isinstance(result, (int, float)) or (isinstance(result, torch.Tensor) and result.numel() == 1):
-                    self.log(f"{stage}_{name}", result.detach(), prog_bar=(stage == "train"),
+                    log_val = result.detach() if isinstance(result, torch.Tensor) else result
+                    self.log(f"{stage}_{name}", log_val, prog_bar=(stage == "train"),
                              on_step=(stage == "train"), on_epoch=True, batch_size=batch_size)
                 elif stage == "test":
                     self.log_warn(f"Metric '{name}' returned a non-scalar result during testing. Skipping logging for this metric.")
                 for key, value in result_meta.items():
                     if isinstance(value, (int, float)) or (isinstance(value, torch.Tensor) and value.numel() == 1):
-                        self.log(f"{stage}_{name}_{key}", value,
+                        meta_log_val = value.detach() if isinstance(value, torch.Tensor) else value
+                        self.log(f"{stage}_{name}_{key}", meta_log_val,
                                  prog_bar=False, on_step=(stage == "train"), on_epoch=True, batch_size=batch_size)
                     elif stage == "test":
                         self.log_warn(f"Metric '{name}' returned a non-scalar meta value for key '{key}' during testing. "
@@ -653,6 +699,89 @@ class CEModelBase(nn.Module, CEModule, ABC):
         data, labels = batch
         return data, labels
 
+    def _unpack_batch(self, batch):
+        """
+        Unpack a dataloader batch into ``(data, labels, target)``.
+
+        Supports both standard 2-element ``(data, labels)`` batches (where
+        ``target`` is ``data`` itself) and 3-element time-lagged
+        ``(data_t, labels_t, target_t_plus_lag)`` batches.
+
+        Parameters
+        ----------
+        batch : tuple or list
+            Two-element ``(data, labels)`` or three-element
+            ``(data, labels, target)`` batch sequence.
+
+        Returns
+        -------
+        tuple of (Any, Any, Any)
+            ``(data, labels, target)`` tuple.
+        """
+        if isinstance(batch, (tuple, list)) and len(batch) == 3:
+            return batch[0], batch[1], batch[2]
+        data, labels = self._batch_split(batch)
+        return data, labels, data
+
+    def _align_targets(
+        self,
+        output: Any,
+        labels: Any,
+        meta: Dict[str, Any],
+        stage: str = "train",
+    ) -> Any:
+        """
+        Optionally align or canonicalize ground-truth targets against model outputs
+        before computing metrics, test plots, and reconstruction losses.
+
+        Why this hook exists
+        --------------------
+        When an encoder is strictly invariant to a symmetry group :math:`G` (for
+        example, molecular graph automorphisms :math:`\\mathrm{Aut}(G)` on a
+        symmetric ring such as benzene) while targets are stored with fixed
+        indices, an index-aligned loss forces the decoder to predict the orbit
+        average over :math:`G`. Subclasses can override this hook to select the
+        symmetry-transformed target :math:`\\pi^* \\cdot y` that best matches
+        ``output`` for each sample (via hard ``argmin`` under ``torch.no_grad()``).
+        By the Envelope Theorem, differentiating the downstream loss with respect
+        to ``output`` against the selected :math:`\\pi^* \\cdot y` yields exact
+        gradients of :math:`\\min_{\\pi \\in G} \\mathcal{L}(\\hat{y}, \\pi \\cdot y)`
+        while keeping losses, MAE metrics, and test parity plots mutually
+        consistent.
+
+        How to override
+        ---------------
+        - Perform discrete symmetry matching (e.g., ``argmin`` over permutations)
+          under ``torch.no_grad()`` and return a new target object or dictionary
+          with the same schema and shapes as ``labels`` (never mutate ``output``
+          or detach its autograd graph).
+        - Preserve auxiliary keys and padding (e.g., ``species_id``, ``NaN``
+          masks) untouched.
+        - Inspect ``stage`` (``"train"``, ``"val"``, ``"test"``) if evaluation
+          should optionally skip alignment.
+
+        The default implementation is an identity no-op that returns ``labels``
+        unchanged for full backward compatibility.
+
+        Parameters
+        ----------
+        output : Any
+            Model predictions returned by :meth:`forward`.
+        labels : Any
+            Ground-truth targets extracted from the current batch.
+        meta : dict of str to Any
+            Metadata dictionary returned by :meth:`forward` (e.g., containing
+            ``species_id``).
+        stage : str, default="train"
+            Execution stage name (``"train"``, ``"val"``, or ``"test"``).
+
+        Returns
+        -------
+        Any
+            Aligned target labels with the same schema as ``labels``.
+        """
+        return labels
+
     # ------------------------------------------------------------------
     # Universal Testing Loop for Non-Lightning / Analytical Evaluation
     # ------------------------------------------------------------------
@@ -680,17 +809,44 @@ class CEModelBase(nn.Module, CEModule, ABC):
         self._plot_test_start()
         self.eval()
         device = next(self.parameters()).device if list(self.parameters()) else self.Mean.device
+
+        def _to_device(obj):
+            if isinstance(obj, torch.Tensor):
+                return obj.to(device)
+            if isinstance(obj, dict):
+                return {k: _to_device(v) for k, v in obj.items()}
+            if hasattr(obj, "to") and callable(obj.to):
+                return obj.to(device)
+            return obj
+
         with torch.no_grad():
             for batch in datamodule.test_dataloader():
-                data, labels = self._batch_split(batch)
-                if isinstance(data, torch.Tensor):
-                    data = data.to(device)
-                if isinstance(labels, torch.Tensor):
-                    labels = labels.to(device)
+                data, labels, target = self._unpack_batch(batch)
+                is_lagged = target is not data
+                data = _to_device(data)
+                labels = _to_device(labels)
+                target = _to_device(target) if is_lagged else data
                 output, latent, meta = self(data)
-                norm_data = self.normalize(data)
+                if is_lagged:
+                    meta["target"] = target
+                    meta["target_norm"] = self.normalize(target) if self.normIn else target
+                labels = self._align_targets(output, labels, meta, stage="test")
+                if getattr(self, "test_metrics", None):
+                    active_metrics = (
+                        self.test_metrics
+                        if output is not None
+                        else {
+                            k: fn
+                            for k, fn in self.test_metrics.items()
+                            if not getattr(fn, "_REQUIRES_OUTPUT", False)
+                        }
+                    )
+                    if active_metrics:
+                        self._multiple_calculate(
+                            data, latent, output, labels, meta, active_metrics, "test"
+                        )
                 if len(self.test_plotters) > 0:
-                    self._plot_test_batch(norm_data, latent, output, labels, meta, datamodule=datamodule)
+                    self._plot_test_batch(data, latent, output, labels, meta, datamodule=datamodule)
         self._plot_test_finish()
 
     # ------------------------------------------------------------------
@@ -709,7 +865,9 @@ class CEModelBase(nn.Module, CEModule, ABC):
         checkpoint_path : str
             Destination filesystem path for the checkpoint file.
         """
-        os.makedirs(os.path.dirname(checkpoint_path), exist_ok=True)
+        parent_dir = os.path.dirname(checkpoint_path)
+        if parent_dir:
+            os.makedirs(parent_dir, exist_ok=True)
         torch.save(
             {
                 "state_dict": self.state_dict(),
@@ -720,14 +878,23 @@ class CEModelBase(nn.Module, CEModule, ABC):
         self.log_msg(f"Saved checkpoint to: {checkpoint_path}")
 
     @classmethod
-    def load_from_checkpoint(cls, checkpoint_path: str, args: dict = None, **kwargs) -> "CEModelBase":
+    def load_from_checkpoint(
+        cls,
+        checkpoint_path: str,
+        args: Optional[dict] = None,
+        map_location: Any = None,
+        strict: bool = False,
+        **kwargs,
+    ) -> "CEModelBase":
         """
         Load a model instance and its weights from a checkpoint file.
 
         Reads saved hyperparameters from the checkpoint, optionally overrides
-        them with ``args``, instantiates ``cls``, strips any leading
-        ``"model."`` key prefix from the state dictionary, and loads weights
-        with ``strict=False``.
+        them with ``args``, instantiates ``cls``, invokes
+        ``model.on_load_checkpoint(ckpt)`` when available, strips any leading
+        ``"model."`` key prefix from the state dictionary, loads weights, and
+        moves the model to ``map_location`` when specified as a device or
+        device string.
 
         Parameters
         ----------
@@ -736,6 +903,14 @@ class CEModelBase(nn.Module, CEModule, ABC):
         args : dict, optional
             Dictionary of model arguments to merge over the checkpoint's saved
             arguments before instantiation.
+        map_location : torch.device or str or dict or callable, optional
+            Target device or remapping specification passed to
+            :func:`torch.load` (defaults to ``"cpu"`` when ``None``). When a
+            :class:`torch.device` or ``str`` is provided, the loaded model is
+            also moved to that device.
+        strict : bool, default=False
+            Whether to strictly enforce that keys in ``state_dict`` match the
+            keys returned by ``model.state_dict()``.
         **kwargs
             Additional runtime keyword arguments forwarded to the model
             constructor.
@@ -745,13 +920,33 @@ class CEModelBase(nn.Module, CEModule, ABC):
         CEModelBase
             Initialized model instance populated with checkpoint weights.
         """
-        ckpt = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
-        saved_args = ckpt.get("hyper_parameters", {}).get("args", {})
+        ckpt = torch.load(
+            checkpoint_path,
+            map_location=map_location or "cpu",
+            weights_only=False,
+        )
+        hparams = ckpt.get("hyper_parameters") if isinstance(ckpt, dict) else None
+        raw_saved_args = hparams.get("args") if isinstance(hparams, dict) else None
+        saved_args = dict(raw_saved_args or {})
         if args is not None:
             saved_args.update(args)
         model = cls(args=saved_args, **kwargs)
-        state_dict = ckpt.get("state_dict", ckpt)
+        if (
+            isinstance(ckpt, dict)
+            and hasattr(model, "on_load_checkpoint")
+            and callable(model.on_load_checkpoint)
+        ):
+            model.on_load_checkpoint(ckpt)
+        state_dict = ckpt.get("state_dict", ckpt) if isinstance(ckpt, dict) else ckpt
         # Strip potential lightning module prefix
-        state_dict = {k.replace("model.", ""): v for k, v in state_dict.items()}
-        model.load_state_dict(state_dict, strict=False)
+        state_dict = {k.removeprefix("model."): v for k, v in state_dict.items()}
+        incompatible = model.load_state_dict(state_dict, strict=strict)
+        if incompatible.missing_keys or incompatible.unexpected_keys:
+            model.log_warn(
+                f"Checkpoint '{checkpoint_path}' loaded with key mismatches "
+                f"(strict={strict}): missing_keys={incompatible.missing_keys}, "
+                f"unexpected_keys={incompatible.unexpected_keys}"
+            )
+        if isinstance(map_location, (torch.device, str)):
+            model.to(map_location)
         return model

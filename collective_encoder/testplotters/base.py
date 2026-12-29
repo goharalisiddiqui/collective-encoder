@@ -5,6 +5,7 @@ import numpy as np
 
 from collective_encoder.common.plotter import BasePlotter
 
+
 class BaseTestPlotter(BasePlotter, ABC):
     """
     Abstract base class for all test plotters.
@@ -22,14 +23,14 @@ class BaseTestPlotter(BasePlotter, ABC):
 
     _IDENTIFIER = "BASE_TEST_PLOTTER"
     _OPTIONAL_ARGS = BasePlotter._OPTIONAL_ARGS | {
-        'data_selection': None,  
+        'data_selection': None,
         'labels_selection': None,
-        'latents_selection': None,  
+        'latents_selection': None,
         'pred_selection': None,
         'meta_selection': None,
     }
     _PLOTTER_TYPE = "test_plotter"
-    
+
     def __init__(self, args: dict = None, **kwargs):
         """
         Initialize the test plotter and its recorded metrics storage.
@@ -43,6 +44,21 @@ class BaseTestPlotter(BasePlotter, ABC):
         """
         super().__init__(args=args, **kwargs)
         self.metrics_dict: Dict[str, float] = {}
+        self._collected_buffers: Dict[str, Any] = {}
+
+    def start(self) -> None:
+        """
+        Reset internal batch collection buffers and recorded metrics.
+
+        Called at the beginning of each test run so reusing a test plotter
+        across multiple evaluation passes does not mix batches or metrics.
+        """
+        self.metrics_dict = {}
+        self._collected_buffers = {}
+        for name in ("data", "latent", "pred", "labels", "meta"):
+            attr = f"collected_{name}"
+            if hasattr(self, attr):
+                delattr(self, attr)
 
 
     def set_metric(self, name: str, value: Any) -> None:
@@ -72,11 +88,11 @@ class BaseTestPlotter(BasePlotter, ABC):
             Mapping from metric names to their recorded scalar float values.
         """
         return self.metrics_dict.copy()
-        
+
     ############################################################################
     # Abstract Methods to be implemented by subclasses
     ############################################################################
-    
+
     @abstractmethod
     def collection_list(self) -> List[str]:
         """
@@ -91,7 +107,7 @@ class BaseTestPlotter(BasePlotter, ABC):
             Names of batch fields to accumulate across test batches.
         """
         pass
-    
+
     @abstractmethod
     def plot(self, data, latent, pred, labels, meta) -> None:
         """
@@ -124,11 +140,12 @@ class BaseTestPlotter(BasePlotter, ABC):
 
     def _collect_data(self, data, name):
         """
-        Convert and append a batch of data to the internal collection buffer.
+        Convert and buffer a batch of data in a Python list for O(N) concatenation.
 
-        Stores the converted NumPy array (or dictionary of NumPy arrays) on the
-        attribute ``collected_<name>``, concatenating along axis 0 for
-        subsequent batches.
+        Stores per-batch converted NumPy arrays inside ``self._collected_buffers``
+        and defers concatenation along axis 0 until :meth:`finish`. Skips ``None``
+        inputs so encoder-only models (where ``pred=None``) finalize cleanly to
+        ``None``.
 
         Parameters
         ----------
@@ -136,32 +153,61 @@ class BaseTestPlotter(BasePlotter, ABC):
             Batch data as a tensor, array-like object, or dictionary mapping
             keys to tensors/arrays.
         name : str
-            Identifier suffix for the target collection attribute
-            (``collected_<name>``).
+            Identifier suffix for the target collection buffer.
         """
+        if data is None:
+            return
+        if not hasattr(self, "_collected_buffers"):
+            self._collected_buffers = {}
+
         if isinstance(data, dict):
-            if not hasattr(self, f"collected_{name}"):
-                converted = {
-                    k: self._convert_data(v)
-                    for k, v in data.items()
-                }
-                setattr(self, f"collected_{name}", converted)
-            else:
-                for k in data.keys():
-                    data_np = self._convert_data(data[k])
-                    if k in getattr(self, f"collected_{name}"):
-                        getattr(self, f"collected_{name}")[k] = np.concatenate(
-                            (getattr(self, f"collected_{name}")[k], data_np), axis=0)
-                    else:
-                        getattr(self, f"collected_{name}")[k] = data_np
+            buf = self._collected_buffers.setdefault(name, {})
+            for k, v in data.items():
+                if v is None:
+                    continue
+                buf.setdefault(k, []).append(self._convert_data(v))
         else:
-            data_np = self._convert_data(data)
-            if not hasattr(self, f"collected_{name}"):
-                setattr(self, f"collected_{name}", data_np)
-            else:
-                setattr(self, f"collected_{name}", np.concatenate(
-                    (getattr(self, f"collected_{name}"), data_np), axis=0))
-    
+            buf = self._collected_buffers.setdefault(name, [])
+            buf.append(self._convert_data(data))
+
+    def _finalize_collection(self, name: str):
+        """
+        Concatenate buffered batches for ``name`` once along axis 0.
+
+        Populates ``self.collected_<name>`` for backward compatibility with
+        subclasses or callers inspecting collected attributes directly.
+
+        Parameters
+        ----------
+        name : str
+            Collection field name (``"data"``, ``"latent"``, ``"pred"``,
+            ``"labels"``, or ``"meta"``).
+
+        Returns
+        -------
+        numpy.ndarray or dict of str to numpy.ndarray or None
+            Concatenated array or dict of arrays, or ``None`` if no batches
+            were collected for ``name``.
+        """
+        buffers = getattr(self, "_collected_buffers", {})
+        if name not in buffers:
+            return getattr(self, f"collected_{name}", None)
+
+        buf = buffers[name]
+        if isinstance(buf, dict):
+            finalized = {
+                k: (chunks[0] if len(chunks) == 1 else np.concatenate(chunks, axis=0))
+                for k, chunks in buf.items()
+                if chunks
+            }
+        elif isinstance(buf, list) and buf:
+            finalized = buf[0] if len(buf) == 1 else np.concatenate(buf, axis=0)
+        else:
+            finalized = None
+
+        setattr(self, f"collected_{name}", finalized)
+        return finalized
+
     def add_batch(self, data, latent, pred, labels, meta):
         """
         Accumulate data from a single evaluation batch.
@@ -193,18 +239,18 @@ class BaseTestPlotter(BasePlotter, ABC):
             self._collect_data(labels, "labels")
         if "meta" in collection_list:
             self._collect_data(meta, "meta")
-    
+
     def finish(self) -> None:
         """
         Finalize testing and trigger plotting on all collected batch data.
 
-        Passes each collected buffer (or ``None`` if a field was not collected)
-        to :meth:`plot`.
+        Concatenates buffered batches once per collected field and passes each
+        result (or ``None`` if a field was not collected) to :meth:`plot`.
         """
         self.plot(
-            data=getattr(self, "collected_data", None),
-            latent=getattr(self, "collected_latent", None),
-            pred=getattr(self, "collected_pred", None),
-            labels=getattr(self, "collected_labels", None),
-            meta=getattr(self, "collected_meta", None)
+            data=self._finalize_collection("data"),
+            latent=self._finalize_collection("latent"),
+            pred=self._finalize_collection("pred"),
+            labels=self._finalize_collection("labels"),
+            meta=self._finalize_collection("meta"),
         )

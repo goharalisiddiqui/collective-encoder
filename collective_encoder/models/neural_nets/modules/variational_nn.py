@@ -55,25 +55,25 @@ class VariationalNN(nn.Module):
 
     def init_encoder_layers(self):
         """Construct the shared sequential hidden layers in ``self.encoder_hidden``."""
-        l = self.layers
+        layers = self.layers
         batch_norm = self.batch_norm
         encoder_layers = []
-        for i in range(len(l) - 2):
-            _log.info("%s --> %s (%s)", l[i], l[i + 1], self.activation.__name__)
-            encoder_layers.append(nn.Linear(l[i], l[i + 1], dtype=self.dtype))
+        for i in range(len(layers) - 2):
+            _log.info("%s --> %s (%s)", layers[i], layers[i + 1], self.activation.__name__)
+            encoder_layers.append(nn.Linear(layers[i], layers[i + 1], dtype=self.dtype))
             encoder_layers.append(self.activation(**(self.activation_args or {})))
             if batch_norm:
-                encoder_layers.append(nn.BatchNorm1d(l[i + 1], dtype=self.dtype))
+                encoder_layers.append(nn.BatchNorm1d(layers[i + 1], dtype=self.dtype))
                 _log.info("  (batch_normalization layer)")
         self.encoder_hidden = nn.Sequential(*encoder_layers)
 
     def init_encoder_output(self):
         """Construct the linear output heads ``self.encoder_mu`` and ``self.encoder_logvar``."""
-        l = self.layers
-        self.encoder_mu = nn.Linear(l[-2], l[-1], dtype=self.dtype)
-        self.encoder_logvar = nn.Linear(l[-2], l[-1], dtype=self.dtype)
-        _log.info("%s --> %s (mu for latent space)", l[-2], l[-1])
-        _log.info("  \\--> %s (logvar for latent space)", l[-1])
+        layers = self.layers
+        self.encoder_mu = nn.Linear(layers[-2], layers[-1], dtype=self.dtype)
+        self.encoder_logvar = nn.Linear(layers[-2], layers[-1], dtype=self.dtype)
+        _log.info("%s --> %s (mu for latent space)", layers[-2], layers[-1])
+        _log.info("  \\--> %s (logvar for latent space)", layers[-1])
 
     def forward(self, x):
         """Encode inputs into latent distribution parameters ``(mu, logvar)``.

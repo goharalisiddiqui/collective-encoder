@@ -1,9 +1,7 @@
 from typing import Any, Dict, Tuple
 
-from ase.data import covalent_radii
-
 import torch
-import torch.nn.functional as F
+from ase.data import covalent_radii
 
 from .base import CELossBase
 
@@ -27,24 +25,46 @@ class CELossBondDeviation(CELossBase):
     """
     _IDENTIFIER = "CELossBondDeviation"
     _REQUIRED_ARGS = ['atomic_numbers', 'bond_indices']
-    
-    def __init__(self, 
-                args: Dict[str, Any] = None, 
+
+    def __init__(self,
+                args: Dict[str, Any] = None,
                 **kwargs) -> None:
         super().__init__(args, **kwargs)
-        
-        cov_radii = [covalent_radii[el] for el in self.atomic_numbers]
-        cov_radii = torch.tensor(cov_radii).float()
-        cov_radii = cov_radii.unsqueeze(0)
-        cd_t = cov_radii.transpose(0, 1)
-        cov_mat = cov_radii.unsqueeze(0) + cd_t.unsqueeze(1)
-        self.cov_mat = cov_mat.squeeze(1)
 
-    def forward(self, 
-                inp: torch.Tensor, 
-                latent: torch.Tensor, 
-                output: torch.Tensor, 
-                labels: torch.Tensor, 
+        cov_radii = torch.tensor(
+            [covalent_radii[el] for el in self.atomic_numbers],
+            dtype=torch.float64,
+        )
+        cov_mat = cov_radii.unsqueeze(0) + cov_radii.unsqueeze(1)
+        self.cov_mat = cov_mat.float()
+
+        n_atoms = len(self.atomic_numbers)
+        if len(self.bond_indices) > 0:
+            pairs = torch.tensor(
+                [[int(i), int(j)] for i, j in self.bond_indices],
+                dtype=torch.long,
+            )
+            if int(pairs.max().item()) >= n_atoms or int(pairs.min().item()) < 0:
+                self.raise_error(
+                    f"Invalid bond indices for {n_atoms} atoms: {self.bond_indices}"
+                )
+            pair_i = pairs[:, 0]
+            pair_j = pairs[:, 1]
+            pair_cov = cov_mat[pair_i, pair_j]
+        else:
+            pair_i = torch.empty(0, dtype=torch.long)
+            pair_j = torch.empty(0, dtype=torch.long)
+            pair_cov = torch.empty(0, dtype=torch.float64)
+
+        self.register_buffer("_pair_i", pair_i, persistent=False)
+        self.register_buffer("_pair_j", pair_j, persistent=False)
+        self.register_buffer("_pair_cov", pair_cov, persistent=False)
+
+    def forward(self,
+                inp: torch.Tensor,
+                latent: torch.Tensor,
+                output: torch.Tensor,
+                labels: torch.Tensor,
                 meta: Dict[str, torch.Tensor],
                 ) -> Tuple[torch.Tensor, Dict[str, torch.Tensor]]:
         """
@@ -53,12 +73,12 @@ class CELossBondDeviation(CELossBase):
         Parameters
         ----------
         inp : torch.Tensor
-            The input atomic coordinates, expected shape ``(batch, n_atoms * 3)``
-            or ``(batch, n_atoms, 3)``.
+            The input atomic coordinates (unused).
         latent : torch.Tensor
             Latent representation (unused).
         output : torch.Tensor
-            Reconstructed coordinates (unused).
+            Reconstructed atomic coordinates, expected shape ``(batch, n_atoms * 3)``
+            or ``(batch, n_atoms, 3)``.
         labels : torch.Tensor
             Ground truth labels (unused).
         meta : dict
@@ -69,33 +89,25 @@ class CELossBondDeviation(CELossBase):
         tuple
             (bond_deviation_loss, empty_dict).
         """
-        
-        bonded_indices = self.bond_indices
-        coordinates = inp.view(inp.shape[0], -1, 3)
+        coordinates = output.reshape(output.shape[0], -1, 3)
         n_atoms = coordinates.shape[-2]
-        flattened_instances = coordinates.reshape(-1, n_atoms, 3)
-        n_instances = flattened_instances.shape[0]
-        flattened_coordinates = flattened_instances.reshape(-1, 3)
 
-        for bond in bonded_indices:
-            if bond[0] >= n_atoms or bond[1] >= n_atoms:
-                self.raise_error(f"Invalid bond indices: {bond} for {n_atoms} atoms")
+        if self._pair_i.numel() == 0:
+            return coordinates.sum() * 0.0, {}
 
-        mask1 = torch.zeros(len(bonded_indices), device=inp.device)
-        mask2 = torch.zeros(len(bonded_indices), device=inp.device)
-        cov_distances = torch.zeros(len(bonded_indices), device=inp.device)
+        if int(max(self._pair_i.max().item(), self._pair_j.max().item())) >= n_atoms:
+            self.raise_error(
+                f"Bond indices exceed coordinate atom count ({n_atoms})."
+            )
 
-        for ind, (i, j) in enumerate(bonded_indices):
-            mask1[ind] = i
-            mask2[ind] = j
-            cov_distances[ind] = self.cov_mat[i, j]
+        pair_i = self._pair_i.to(device=coordinates.device)
+        pair_j = self._pair_j.to(device=coordinates.device)
+        cov_distances = self._pair_cov.to(
+            dtype=coordinates.dtype, device=coordinates.device
+        ).unsqueeze(0)
 
-        mask1 = mask1.repeat(n_instances)
-        mask2 = mask2.repeat(n_instances)
-        cov_distances = cov_distances.repeat(n_instances)
-        set1 = flattened_coordinates[mask1.long()]
-        set2 = flattened_coordinates[mask2.long()]
-
-        dist = F.pairwise_distance(set1, set2)
+        set1 = coordinates[:, pair_i, :]
+        set2 = coordinates[:, pair_j, :]
+        dist = torch.linalg.norm(set1 - set2, dim=-1)
         deviation = (dist - cov_distances) ** 2
         return deviation.mean(), {}

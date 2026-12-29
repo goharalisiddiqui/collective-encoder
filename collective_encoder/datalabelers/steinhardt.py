@@ -1,4 +1,4 @@
-from typing import Dict, List, Union, Optional
+from typing import Dict, List, Optional, Union
 
 import MDAnalysis as mda
 import numpy as np
@@ -8,12 +8,12 @@ from .base import BaseLabeler
 from .mda import MDALabeler
 
 
-def _sph_harm(l: int, m: int, theta: np.ndarray, phi: np.ndarray) -> np.ndarray:
+def _sph_harm(deg: int, m: int, theta: np.ndarray, phi: np.ndarray) -> np.ndarray:
     """Computes complex spherical harmonic Y_l^m(theta, phi) safely across SciPy versions."""
     if hasattr(sp, "sph_harm_y"):
-        return sp.sph_harm_y(l, m, theta, phi)
+        return sp.sph_harm_y(deg, m, theta, phi)
     elif hasattr(sp, "sph_harm"):
-        return sp.sph_harm(m, l, phi, theta)
+        return sp.sph_harm(m, deg, phi, theta)
     else:
         raise RuntimeError("scipy.special does not have sph_harm_y or sph_harm.")
 
@@ -77,11 +77,11 @@ class SteinhardtOrderParameterLabeler(MDALabeler):
         self.avg_type = str(self.average_type).lower()
 
         label_names = []
-        for l in self.degrees_list:
+        for deg in self.degrees_list:
             if self.avg_type in ["mean_local", "both"]:
-                label_names.append(f"q{l}_mean_local")
+                label_names.append(f"q{deg}_mean_local")
             if self.avg_type in ["global", "both"]:
-                label_names.append(f"Q{l}_global")
+                label_names.append(f"Q{deg}_global")
 
         self.label_names = label_names
 
@@ -115,11 +115,7 @@ class SteinhardtOrderParameterLabeler(MDALabeler):
         n_centers = len(self.centers)
         cutoff = float(self.cutoff_distance)
 
-        box = (
-            self.centers.universe.dimensions
-            if (self.use_pbc and hasattr(self.centers.universe, "dimensions"))
-            else None
-        )
+        box = self._get_valid_pbc_box(self.centers.universe, use_pbc=self.use_pbc)
 
         # Capped distance neighbor search
         pairs, dists = mda.lib.distances.capped_distance(
@@ -158,23 +154,23 @@ class SteinhardtOrderParameterLabeler(MDALabeler):
 
         results = []
 
-        for l in self.degrees_list:
-            norm_factor = 4.0 * np.pi / (2.0 * float(l) + 1.0)
-            
+        for deg in self.degrees_list:
+            norm_factor = 4.0 * np.pi / (2.0 * float(deg) + 1.0)
+
             # Store q_lm per bond
             q_lm_bonds = {}
-            for m in range(-l, l + 1):
-                q_lm_bonds[m] = _sph_harm(l, m, theta, phi)
+            for m in range(-deg, deg + 1):
+                q_lm_bonds[m] = _sph_harm(deg, m, theta, phi)
 
             if self.avg_type in ["mean_local", "both"]:
                 # Compute q_lm(i) for each center atom i
                 # Accumulate Y_lm values for each center atom
-                q_lm_centers = np.zeros((n_centers, 2 * l + 1), dtype=np.complex128)
+                q_lm_centers = np.zeros((n_centers, 2 * deg + 1), dtype=np.complex128)
                 bond_counts = np.zeros(n_centers, dtype=np.float64)
 
                 np.add.at(bond_counts, c_indices, 1.0)
 
-                for idx_m, m in enumerate(range(-l, l + 1)):
+                for idx_m, m in enumerate(range(-deg, deg + 1)):
                     np.add.at(q_lm_centers[:, idx_m], c_indices, q_lm_bonds[m])
 
                 # Average per center atom with at least 1 neighbor
@@ -190,8 +186,8 @@ class SteinhardtOrderParameterLabeler(MDALabeler):
 
             if self.avg_type in ["global", "both"]:
                 # Compute global Q_l over all bonds in the frame
-                Q_lm = np.zeros(2 * l + 1, dtype=np.complex128)
-                for idx_m, m in enumerate(range(-l, l + 1)):
+                Q_lm = np.zeros(2 * deg + 1, dtype=np.complex128)
+                for idx_m, m in enumerate(range(-deg, deg + 1)):
                     Q_lm[idx_m] = np.mean(q_lm_bonds[m])
 
                 Q_l = float(np.sqrt(norm_factor * np.sum(np.abs(Q_lm) ** 2)))

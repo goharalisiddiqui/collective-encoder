@@ -1,6 +1,9 @@
+import copy
 import logging
 import os
 import re
+import shlex
+import sys
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 import numpy as np
@@ -14,8 +17,8 @@ from gslibs.drivers.driverutils.slurm import (
 )
 
 import collective_encoder.ce_run_base as crb
-from collective_encoder.hyperparameter_optimization.resolver import ConfigResolver
-from collective_encoder.hyperparameter_optimization.search_space import SearchSpace
+from collective_encoder.sweep.resolver import ConfigResolver
+from collective_encoder.sweep.search_space import SearchSpace
 from collective_encoder.trainer import run_training_experiment
 
 _log = logging.getLogger(__name__)
@@ -325,6 +328,7 @@ class OptunaObjective:
         trial_config["nexp"] = trial_nexp
         trial_config["overwrite"] = True
         trial_config["output_to_file"] = self.trial_output_to_file
+        trial_config["preserve_run_dir"] = True
         if self.debug:
             trial_config["debug"] = True
 
@@ -368,12 +372,35 @@ class OptunaObjective:
         dict
             Results containing metrics and paths from the training run.
         """
-        config, metargs = crb.prepare_from_config(
-            trial_config,
-            settings={"module": "trainer"},
-            debug=self.debug
-        )
+        trainer_settings = {"module": "trainer"}
+        merged_config: Dict[str, Any] = {}
+        default_cfg_path = crb.get_default_config_path(trainer_settings)
+        if os.path.isfile(default_cfg_path):
+            with open(default_cfg_path, "r") as f:
+                merged_config = yaml.safe_load(f) or {}
+        from gslibs.utils.common import recursive_update
+        recursive_update(merged_config, copy.deepcopy(trial_config))
+
+        orig_stdout = sys.stdout
+        orig_stderr = sys.stderr
+        root_logger = logging.getLogger()
+        orig_handlers = list(root_logger.handlers)
+        orig_level = root_logger.level
         try:
+            config, metargs = crb.prepare_from_config(
+                merged_config,
+                settings=trainer_settings,
+                debug=self.debug,
+                explicit_keys=set(trial_config.keys()),
+                preserve_run_dir=True,
+            )
+            run_dir = metargs["run_dir"]
+            config_to_save = {
+                k: v for k, v in config.items() if k != "_explicit_config_keys"
+            }
+            with open(os.path.join(run_dir, "run_config.yaml"), "w") as f:
+                yaml.safe_dump(config_to_save, f, sort_keys=False)
+
             results = run_training_experiment(
                 config=config,
                 metargs=metargs,
@@ -386,6 +413,39 @@ class OptunaObjective:
         except Exception as e:
             _log.error(f"Trial {trial.number} failed locally with error: {e}", exc_info=True)
             raise e
+        finally:
+            cur_handlers = list(root_logger.handlers)
+            for h in cur_handlers:
+                if h not in orig_handlers:
+                    try:
+                        root_logger.removeHandler(h)
+                    except Exception:
+                        pass
+                    try:
+                        h.flush()
+                    except Exception:
+                        pass
+                    try:
+                        h.close()
+                    except Exception:
+                        pass
+            root_logger.handlers = list(orig_handlers)
+            root_logger.setLevel(orig_level)
+
+            cur_stdout = sys.stdout
+            cur_stderr = sys.stderr
+            sys.stdout = orig_stdout
+            sys.stderr = orig_stderr
+            for stream in {cur_stdout, cur_stderr}:
+                if stream is not None and stream not in (orig_stdout, orig_stderr):
+                    try:
+                        stream.flush()
+                    except Exception:
+                        pass
+                    try:
+                        stream.close()
+                    except Exception:
+                        pass
 
     def _run_via_slurm(self, trial: optuna.Trial, trial_config: Dict[str, Any], trial_run_dir: str) -> Dict[str, Any]:
         """
@@ -416,15 +476,26 @@ class OptunaObjective:
         os.makedirs(slurm_job_dir, exist_ok=True)
 
         # Initialize driver directly from header file using gslibs
+        header_path = (
+            os.path.abspath(self.slurm_header_file)
+            if self.slurm_header_file
+            else self.slurm_header_file
+        )
         driver = slurm_driver.from_header_file(
-            header_path=self.slurm_header_file,
+            header_path=header_path,
             job_name=f"{self.study_name}_t{trial.number:04d}",
             run_dir=slurm_job_dir,
         )
 
-        # Ensure job executes from working directory so relative dataset/trajectory paths resolve
-        driver.add_command(f"cd {os.path.abspath(os.getcwd())}")
-        driver.add_command(f"collective-encoder-train --config {os.path.abspath(trial_config_file)}")
+        # Ensure job executes from working directory with the active virtualenv / CLI binary
+        driver.add_command(f"cd {shlex.quote(os.path.abspath(os.getcwd()))}")
+        venv_dir = os.environ.get("VIRTUAL_ENV")
+        activate_script = os.path.join(venv_dir, "bin", "activate") if venv_dir else ""
+        if activate_script and os.path.isfile(activate_script):
+            driver.add_command(f"source {shlex.quote(activate_script)}")
+        train_bin = os.path.join(os.path.dirname(sys.executable), "collective-encoder-train")
+        train_cmd = shlex.quote(train_bin) if os.path.isfile(train_bin) else "collective-encoder-train"
+        driver.add_command(f"{train_cmd} --config {shlex.quote(os.path.abspath(trial_config_file))}")
 
         _log.info(f"Submitting Slurm job for Trial {trial.number} from {slurm_job_dir}")
         job_id = driver.submit_slurm()

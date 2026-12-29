@@ -1,8 +1,8 @@
 from typing import Any, Dict
 
-from collective_encoder.models.neural_nets.modules.variational_nn import VariationalNN
-from collective_encoder.models.neural_nets.modules.simple_nn import SimpleNN
 from collective_encoder.losses.mse import CELossMSE
+from collective_encoder.models.neural_nets.modules.simple_nn import SimpleNN
+from collective_encoder.models.neural_nets.modules.variational_nn import VariationalNN
 from collective_encoder.models.neural_nets.vae_net import VAE
 
 
@@ -22,12 +22,12 @@ class DVAE(VAE):
         self.losses['rec_loss'] = CELossMSE({}, **kwargs)
 
     def init_network(self):
-        self.encoder_net = VariationalNN(layers=self.encoder_network, 
+        self.encoder_net = VariationalNN(layers=self.encoder_network,
                                          batch_norm=self.batch_norm,
                                          activation=self.activation,
                                          activation_args=self.activation_args)
-        self.decoder_net = SimpleNN(layers=self.decoder_network, 
-                                    batch_norm=self.batch_norm, 
+        self.decoder_net = SimpleNN(layers=self.decoder_network,
+                                    batch_norm=self.batch_norm,
                                     activation=self.activation,
                                     activation_args=self.activation_args)
 

@@ -13,7 +13,7 @@ class CEMetricBase(CEModule, ABC):
 
     Metrics are used for logging and evaluation, but not for backpropagation.
     """
-        
+
     def __call__(
         self,
         inp: DataInput,

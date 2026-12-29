@@ -46,7 +46,30 @@ class KLDLinearScheduler(KLDSchedulerBase):
         self.epoch = 1
 
     def on_validation_epoch_end(self, plmodule: pl.LightningModule):
-        self.epoch += 1
+        if plmodule is None:
+            self.epoch += 1
+            return
+        if "_trainer" in getattr(plmodule, "__dict__", {}) or isinstance(
+            plmodule, pl.LightningModule
+        ):
+            trainer = getattr(plmodule, "_trainer", None)
+        else:
+            try:
+                trainer = getattr(plmodule, "trainer", None)
+            except RuntimeError:
+                trainer = None
+        if trainer is None:
+            self.epoch += 1
+            return
+        if getattr(trainer, "sanity_checking", False):
+            return
+        current_epoch = getattr(trainer, "current_epoch", None)
+        if current_epoch is not None:
+            # trainer.current_epoch is 0-indexed for the epoch just finishing;
+            # the upcoming 1-indexed epoch is current_epoch + 2.
+            self.epoch = int(current_epoch) + 2
+        else:
+            self.epoch += 1
 
     def get_kld_max(self) -> float:
         epoch = self.epoch
@@ -58,3 +81,10 @@ class KLDLinearScheduler(KLDSchedulerBase):
         else:
             progress = (epoch - self.start_epoch) / (self.end_epoch - self.start_epoch)
             return self.start_value + progress * (self.end_value - self.start_value)
+
+    def state_dict(self) -> dict:
+        return {"epoch": int(self.epoch)}
+
+    def load_state_dict(self, state: dict) -> None:
+        if "epoch" in state:
+            self.epoch = int(state["epoch"])

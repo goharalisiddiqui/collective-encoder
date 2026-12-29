@@ -5,6 +5,7 @@ import numpy as np
 import pandas as pd
 
 from collective_encoder.common.registry import get_module
+
 from .base import BaseLabeler
 
 
@@ -49,6 +50,8 @@ class ConcatLabeler(BaseLabeler):
 
         self.child_labelers: List[BaseLabeler] = []
 
+        import inspect
+        dataset_kwarg = kwargs.pop("dataset", None)
         child_kwargs: Dict[str, Any] = {}
         if universe is not None:
             child_kwargs["universe"] = universe
@@ -72,7 +75,10 @@ class ConcatLabeler(BaseLabeler):
                 self.raise_error(f"Missing labeler_type at index {idx} in 'labelers'")
 
             labeler_cls = get_module("datalabelers", child_type)
-            child_instance = labeler_cls(args=child_args, **child_kwargs)
+            inst_kwargs = dict(child_kwargs)
+            if dataset_kwarg is not None and "dataset" in inspect.signature(labeler_cls.__init__).parameters:
+                inst_kwargs["dataset"] = dataset_kwarg
+            child_instance = labeler_cls(args=child_args, **inst_kwargs)
             self.child_labelers.append(child_instance)
 
     def reinitialize(self, **args) -> None:

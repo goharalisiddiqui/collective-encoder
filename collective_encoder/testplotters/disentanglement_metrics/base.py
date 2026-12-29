@@ -1,8 +1,8 @@
 import os
-from typing import Dict, List, Tuple, Union, Optional, Any
+from typing import Any, Dict, List, Optional, Tuple
 
-import numpy as np
 import matplotlib.pyplot as plt
+import numpy as np
 from sklearn.metrics import accuracy_score, confusion_matrix
 from sklearn.model_selection import train_test_split
 
@@ -34,7 +34,7 @@ class BaseDisentanglementMetric(BaseTestPlotter):
     """
     _IDENTIFIER = "BaseDisentanglementMetric"
     _REQUIRED_ARGS = BaseTestPlotter._REQUIRED_ARGS + [
-        'generative_factors', 
+        'generative_factors',
         'latent_dimensions'
     ]
     _OPTIONAL_ARGS = BaseTestPlotter._OPTIONAL_ARGS.copy()
@@ -45,6 +45,7 @@ class BaseDisentanglementMetric(BaseTestPlotter):
         'test_split': 0.3,
         'num_models': 10,
         'confidence_interval': 0.95,
+        'seed': None,
         'plot_confusion_matrix': True,
         'plot_training_points': False,
     })
@@ -53,8 +54,8 @@ class BaseDisentanglementMetric(BaseTestPlotter):
         """
         Initialize the disentanglement metric plotter and output paths.
 
-        Creates the ``data`` subdirectory under ``self.outpath`` for exported
-        ``.npy`` arrays and sets the path to ``results.txt``.
+        Configures the ``data`` subdirectory path under ``self.outpath`` (created
+        lazily when saving outputs) and sets the path to ``results.txt``.
 
         Parameters
         ----------
@@ -65,15 +66,47 @@ class BaseDisentanglementMetric(BaseTestPlotter):
             ``BaseTestPlotter.__init__``.
         """
         super().__init__(args, **kwargs)
-        
-        # Dedicated data folder for .npy datasets and data plots
-        self.data_dir = os.path.join(self.outpath, "data")
-        os.makedirs(self.data_dir, exist_ok=True)
 
+        # Dedicated data folder for .npy datasets and data plots (created lazily)
+        self.data_dir = os.path.join(self.outpath, "data")
         self.results_file = os.path.join(self.outpath, "results.txt")
 
+    def _ensure_data_dir(self) -> str:
+        """Create and return ``self.data_dir`` lazily before saving metric arrays.
+
+        Returns
+        -------
+        str
+            Filesystem path to the ensured ``data_dir`` directory.
+        """
+        os.makedirs(self.data_dir, exist_ok=True)
+        return self.data_dir
+
+    def log_result_msg(self, msg: str) -> None:
+        """Ensure the results directory exists before appending to ``results_file``."""
+        results_file = getattr(self, "results_file", None)
+        if results_file:
+            parent_dir = os.path.dirname(results_file)
+            if parent_dir:
+                os.makedirs(parent_dir, exist_ok=True)
+        super().log_result_msg(msg)
+
+    def _get_rng(self) -> np.random.Generator:
+        """Create a NumPy random generator seeded from ``self.seed`` if configured.
+
+        Returns
+        -------
+        numpy.random.Generator
+            Deterministic RNG when ``seed`` (or legacy ``random_seed``) is set,
+            otherwise an unseeded default RNG.
+        """
+        seed = getattr(self, "seed", None)
+        if seed is None:
+            seed = getattr(self, "random_seed", None)
+        return np.random.default_rng(seed)
+
     def collection_list(self) -> List[str]:
-        return ["data", "labels", "latent", "meta"]
+        return ["labels", "latent", "meta"]
 
     def plot(self, data, latent, pred, labels, meta) -> None:
         """
@@ -727,7 +760,7 @@ class BaseDisentanglementMetric(BaseTestPlotter):
         num_models = max(1, int(getattr(self, "num_models", 10)))
         conf_level = float(getattr(self, "confidence_interval", 0.95))
 
-        rng = np.random.default_rng()
+        rng = self._get_rng()
         seeds = rng.integers(0, 2**31 - 1, size=num_models)
 
         all_test_acc = []
@@ -855,6 +888,7 @@ class BaseDisentanglementMetric(BaseTestPlotter):
             self.log_result_msg(f"  - Factor '{fname}': {cnt} samples | Accuracy: {acc_str}{warn_str}")
         self.log_result_msg("=" * 60)
 
+        self._ensure_data_dir()
         score_fn = os.path.join(self.data_dir, "disentanglement_score.npy")
         np.save(score_fn, results["all_test_accuracies"])
         self.log_info(f"Saved data 'disentanglement_score' to {score_fn}")
@@ -918,9 +952,10 @@ class BaseDisentanglementMetric(BaseTestPlotter):
 
         acc_mean = accuracy_stats["mean"]
         acc_ci = accuracy_stats["ci"]
+        conf_pct = int(float(getattr(self, "confidence_interval", 0.95)) * 100)
         ax.set_title(
             f"{metric_name} Confusion Matrix\n"
-            f"(Accuracy: {acc_mean * 100:.2f}% ± {acc_ci * 100:.2f}% 95% CI, {num_models} models)",
+            f"(Accuracy: {acc_mean * 100:.2f}% ± {acc_ci * 100:.2f}% {conf_pct}% CI, {num_models} models)",
             fontsize=10,
             pad=12,
         )

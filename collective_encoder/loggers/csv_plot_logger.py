@@ -2,10 +2,13 @@ import logging
 import math
 import os
 import shutil
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Union
 
 import matplotlib
-matplotlib.use("Agg")  # Non-interactive backend safe for headless servers & SLURM
+
+# Keep Jupyter's inline backend when running in a notebook; otherwise use Agg for headless/SLURM
+if "inline" not in matplotlib.get_backend().lower():
+    matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
@@ -214,8 +217,10 @@ def plot_metrics_csv(
 
                     out_log_file = os.path.join(output_dir, f"{base}_logscale.{plot_format}")
                     fig_log.savefig(out_log_file, dpi=dpi, bbox_inches="tight")
-                    plt.close(fig_log)
                     generated_files.append(out_log_file)
+                plt.close(fig_log)
+        else:
+            plt.close(fig)
 
     # ------------------------------------------------------------------
     # 2. Learning Rate Plot
@@ -307,11 +312,11 @@ def plot_metrics_csv(
 
     num_panels = len(panels_to_plot)
     if num_panels > 0:
-        ncols = 2 if num_panels <= 4 else 3
+        ncols = 1 if num_panels == 1 else (2 if num_panels <= 4 else 3)
         nrows = math.ceil(num_panels / ncols)
 
         fig_sum, axes = plt.subplots(nrows, ncols, figsize=(6.0 * ncols, 4.0 * nrows), dpi=dpi)
-        axes_flat = np.array(axes).flatten() if num_panels > 1 else [axes]
+        axes_flat = np.atleast_1d(axes).ravel()
 
         for idx, item in enumerate(panels_to_plot):
             ax = axes_flat[idx]
@@ -335,8 +340,8 @@ def plot_metrics_csv(
                 ax.set_xlabel(x_col.capitalize(), fontsize=9)
                 ax.set_ylabel(metric_title, fontsize=9)
                 ax.grid(True, linestyle="--", alpha=0.4)
-                h, l = ax.get_legend_handles_labels()
-                if l:
+                _, lbls = ax.get_legend_handles_labels()
+                if lbls:
                     ax.legend(frameon=True, fontsize=8)
 
             elif ptype == "lr":
@@ -363,8 +368,8 @@ def plot_metrics_csv(
                 if all_lr_pos:
                     ax.set_yscale("log")
                 ax.grid(True, which="both", linestyle="--", alpha=0.4)
-                h, l = ax.get_legend_handles_labels()
-                if l:
+                _, lbls = ax.get_legend_handles_labels()
+                if lbls:
                     ax.legend(frameon=True, fontsize=8)
 
             elif ptype == "single":
@@ -378,8 +383,8 @@ def plot_metrics_csv(
                 ax.set_xlabel(x_col.capitalize(), fontsize=9)
                 ax.set_ylabel(clean_title, fontsize=9)
                 ax.grid(True, linestyle="--", alpha=0.4)
-                h, l = ax.get_legend_handles_labels()
-                if l:
+                _, lbls = ax.get_legend_handles_labels()
+                if lbls:
                     ax.legend(frameon=True, fontsize=8)
 
         # Hide any unused subplots in the grid
@@ -537,8 +542,16 @@ class CSVPlotLogger(CSVLogger):
         """
         super().log_metrics(metrics, step=step)
         if self.plot_each_epoch and "epoch" in metrics:
+            has_epoch_metric = any(
+                k.startswith("val_") or k.endswith("_epoch")
+                for k in metrics.keys()
+            )
             epoch = metrics["epoch"]
-            if isinstance(epoch, (int, float)) and int(epoch) > self._last_plotted_epoch:
+            if (
+                has_epoch_metric
+                and isinstance(epoch, (int, float))
+                and int(epoch) > self._last_plotted_epoch
+            ):
                 self._last_plotted_epoch = int(epoch)
                 super().save()  # Flush CSV to disk before rendering
                 try:
