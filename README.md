@@ -31,14 +31,14 @@ Collective Encoder is an open-source toolkit designed to accelerate research in 
 Clone the repository:
 
 ```bash
-git clone https://github.com/goharalisiddiqui/collective-encoder.git --branch v0.1.0
+git clone https://github.com/goharalisiddiqui/collective-encoder.git --branch v0.1.1
 pip install -e ./collective-encoder  # Install as editable package
 ```
 
 Via pip:
 
 ```bash
-pip install git+https://github.com/goharalisiddiqui/collective-encoder.git@v0.1.0
+pip install git+https://github.com/goharalisiddiqui/collective-encoder.git@v0.1.1
 ```
 *If you use conda or venv, create/activate your environment beforehand.*
 
